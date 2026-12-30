@@ -37,7 +37,7 @@ For the console and for tests: `hud.state` and `hud.view` in the page; `engine` 
 
 ## Publishing
 
-It is public: `github.com/Sky4CE/local-llama-hud`. Nothing personal goes in: addresses, keys and names of one computer belong into `CLAUDE.local.md`, which git leaves out. Every push runs the types, the tests and the build. `dist/` is not in git: a tag `v…` builds the page and puts it into a release.
+It is public: `github.com/Sky4CE/local-llama-hud`. Nothing personal goes in: addresses, keys and names of one computer belong into `CLAUDE.local.md`, which git leaves out. Every push runs the types, the tests and the build. `dist/` is not in git: a tag `v…` builds the page and puts it into a release. The tag is the version, there is no other number to change (`package.json` has none): a new release on the website with a new tag such as `v1.1.0` on `main` is all it takes.
 
 ## Not checked yet
 
