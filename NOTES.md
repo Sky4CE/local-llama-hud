@@ -59,7 +59,7 @@ Rework of 30 December 2026. What the page has to keep to:
 
 **D18** "At work" is the share of the time in which the server was on (its log, the readings of the hardware, its requests), not of the hours in which the computer was off.
 
-**D19** The mark: a chart of three bars, the tallest one is a llama. Pink and blue are the colours of reading and writing. In the tab of the browser it has one colour, which tells how it goes: blue at work, grey at rest, amber and red for trouble (`logo.ts`).
+**D19** The mark: a chart of three bars, the tallest one is a llama. Its colours are those of the flag of Ukraine (the owner's wish): the head is the blue half, all below it the yellow one. The blue is a little lighter, for that of the flag is hard to see on a dark page. In the tab of the browser it has one colour, which tells how it goes: blue at work, grey at rest, amber and red for trouble (`logo.ts`).
 
 **D20** The wheel zooms by itself wherever the page behind the chart cannot be scrolled: in the focus mode (F), in the large charts and in a card that is as large as the window. Of the hours it changes how many days (or hours) are shown, and + and − do the same there. On the page it needs Ctrl, as a pinch does. It goes by the picture that is seen, which is always a moment behind the clock and stands still on a paused page (`wanted` in `state.ts`): what is under the pointer stays there. A stretch that ends at the present goes on with it (`range.live`), and once it is as long as the chosen period it is that period again. Nothing is older than 60 days: there a stretch stops and keeps its length. While a picture is being worked out the next step of the wheel waits for it. Esc first takes back what was zoomed, then closes.
 
