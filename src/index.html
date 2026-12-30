@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+Local Llama HUD: a dashboard for llama-server in one file.
+Address: index.html?server=http://<host>:8080&monitor=http://<host>:8085#key=<API key>
+  monitor = LibreHardwareMonitor's web server; without it nothing about hardware is shown,
+  poll = how often to ask, in ms; log = another address of the server log.
+Built from TypeScript: do not edit it here but in the folder with the sources (see README.md).
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="built" content="{{built}}">
+<title>Local Llama HUD</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23738397' d='M0 24v-3a3 3 0 0 1 3-3h1.5v6zM6 24v-7.5a3 3 0 0 1 3-3h1.5V24zM12 24V3a3 3 0 0 1 3-3v6h1.5V3a3 3 0 0 1 3-3v6a2.25 3 0 0 1 2.25 3A2.25 2.25 0 0 1 24 11.25V12a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 0 18 15v9zM18 9v1.5h1.5V9z'/%3E%3C/svg%3E">
+<style>/*CSS*/</style>
+</head>
+<body>
+<noscript>This page needs JavaScript.</noscript>
+<!-- The engine asks the server and does all the sums. It is only text here: the page starts it as a worker. -->
+<script type="text/plain" id="engine">/*ENGINE*/</script>
+<script>/*PAGE*/</script>
+</body>
+</html>
