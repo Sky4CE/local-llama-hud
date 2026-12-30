@@ -1,0 +1,39 @@
+{
+  "name": "local-llama-hud",
+  "version": "2.0.0",
+  "description": "A live dashboard for llama-server (llama.cpp) in one HTML file: speed, context, cache, agents and sensors",
+  "keywords": [
+    "llama.cpp",
+    "llama-server",
+    "llm",
+    "local-llm",
+    "dashboard",
+    "monitoring",
+    "agents",
+    "gpu-monitoring"
+  ],
+  "homepage": "https://github.com/Sky4CE/local-llama-hud#readme",
+  "bugs": "https://github.com/Sky4CE/local-llama-hud/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sky4CE/local-llama-hud.git"
+  },
+  "license": "MIT",
+  "author": "Vitalii Tiunisov (https://github.com/Sky4CE)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc --noEmit -p .",
+    "test": "vitest run test",
+    "demo": "node tools/stand-in.mjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

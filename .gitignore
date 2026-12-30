@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+
+# only for one computer
+*.local.md
+.claude/
+.env
+.env.*
+
+# logs and copies of start files: they can hold an API key
+*.log
+start.txt
+start-old.txt
+
+.DS_Store
+Thumbs.db

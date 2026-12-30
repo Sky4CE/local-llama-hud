@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# as it is, with the line ends of Windows, also when it is downloaded alone
+*.bat -text
+*.png binary
