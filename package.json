@@ -1,6 +1,6 @@
 {
   "name": "local-llama-hud",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "description": "A live dashboard for llama-server (llama.cpp) in one HTML file: speed, context, cache, agents and sensors",
   "keywords": [
     "llama.cpp",

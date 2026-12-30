@@ -1,4 +1,4 @@
-# A tag such as v2.0.0, also one made with a release on the website, builds the page and puts it into that release, ready to download.
+# A tag such as v1.0.0, also one made with a release on the website, builds the page and puts it into that release, ready to download.
 name: Release
 
 on:
