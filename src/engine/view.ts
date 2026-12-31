@@ -138,7 +138,9 @@ function laneData(lanes: Lane[], from: number, to: number, width: number): { lan
       const n = kinds.length - 1;
       /* what is narrower than a pixel is not drawn piece by piece */
       if (n >= 0 && kinds[n] === kind && a - spans[n * 2 + 1]! < px * 0.6 && (own[n] === ref || !few)) { spans[n * 2 + 1] = b; return; }
-      if (!few && n >= 0 && b - a < px && a - spans[n * 2 + 1]! < px) {
+      /* but a pause that can be seen, or a long prompt, ends when somebody goes on with something else: else nobody would be left on a busy day */
+      const ends = n >= 0 && kinds[n] !== Seg.gen && kinds[n] !== kind && kind <= Seg.hold && spans[n * 2 + 1]! - spans[n * 2]! >= px;
+      if (!few && n >= 0 && !ends && b - a < px && a - spans[n * 2 + 1]! < px) {
         /* every run begins with reading, but most of it is writing */
         if (kind === Seg.gen && spans[n * 2 + 1]! - spans[n * 2]! < px) kinds[n] = kind;
         spans[n * 2 + 1] = b;

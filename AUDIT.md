@@ -128,6 +128,7 @@ Several tabs, pauses and the log (`engine.test.ts`, `outside.test.ts`, `tabs.tes
 - the mark in the log was written down before the totals: a tab that was closed in between lost a request for good
 - a log that the server still names but does not give any more: nothing was counted at all, for "a look that has failed says nothing about the log". After a minute it goes on without it
 - two visits without the log were noted as one long stretch, and what was done between them was taken for counted
+- a second tab that was opened at the same moment as the first one asked only whose the last 400 requests were: after some days without the page all older ones belonged to nobody in it. And it asked for a second and a half only, while the tab that counts may need longer for so many (`mistakes.test.ts`)
 - one lost question for `server-old.log` was taken for "there is none", and what was unread in it was lost
 - a slow look at the log put requests up to twelve seconds too late: the counters had gone on meanwhile
 - who changed how often is asked lost the energy of the hours before: the old readings lay too far apart for the new interval
@@ -145,6 +146,8 @@ Figures (`mistakes.test.ts`):
 - the steps of an answer that was stopped were given to the next one
 - who pointed at a chat with more than sixty requests got the sensors of its breaks too
 - after a start with a smaller context 300k of the time before stood at 114%, and the tile told the size of the old one
+- a request that was paused with its very first token had 63 tok/s for 150 and had read in no time: the log tells that moment to some ms only, and so the pause belonged to the reading
+- on a day with more than some 2,000 requests the lanes were empty: a request narrower than a pixel became a part of the pause before it, and so did all that followed. The same after a request that had to wait, or after a long prompt: an hour was amber for one minute
 
 Who is who (`demo.test.ts`, `clients.test.ts`):
 - a new chat was given to somebody whose last text was a little shorter, though the log said that it could not be his (D34)

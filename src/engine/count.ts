@@ -26,7 +26,9 @@ function figuresOf(run: LogRun, r: LogRequest): Figures | null {
   if (stopped && r.error && FULL_ERROR.test(r.error)) return null;                 /* refused: what is in the slot was there before */
   if (stopped) { const g = stoppedFigures(run, r); if (!g) return null; ({ read, readMs, gen, genMs, cached } = g); }
   const held: [number, number] = [0, 0], turn = r.done! - genMs;                 /* the moment the prompt was read */
-  for (const h of r.holds) held[h.from < turn ? 0 : 1] += (h.to ?? r.done!) - h.from;
+  /* a pause that begins with the first token belongs to the writing. The line of the end comes some ms after the last token, so that moment is not exact; but a pause that lies
+   * in the reading is over by then, or has begun long before: the first token had to wait for it */
+  for (const h of r.holds) held[h.from < turn - 50 || (h.to ?? Infinity) <= turn ? 0 : 1] += (h.to ?? r.done!) - h.from;
   cached ??= Math.max(0, r.ctx! - Math.max(0, gen - 1) - read);
   return { gen, read, cached, genSec: Math.max(1, genMs - held[1]) / 1000, readSec: Math.max(0, readMs - held[0]) / 1000, hold: (held[0] + held[1]) / 1000, stopped };
 }

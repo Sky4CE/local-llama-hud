@@ -115,8 +115,12 @@ export async function loadArchive(near: () => void): Promise<void> {
   archive.near = archive.ready = true;
   bump("archive");
 }
-/** Only one tab counts, and only that one finds out whose a request is. The others read it from what it has stored. */
-export async function adoptRows(): Promise<void> {
+/** From when on there may be requests of which this tab does not know yet whose they are. */
+let since = Infinity;
+/** Only one tab counts, and only that one finds out whose a request is. The others read it from what it has stored. `from` = when the first of those that have just come in has ended:
+ * after some days without the page these can be thousands, and the tab that counts may need longer for them than this one waits. */
+export async function adoptRows(from = Infinity): Promise<void> {
+  since = Math.min(since, from);
   /* what it has found out since about those that are known: a summary that was none, an agent that got its chat */
   let any = false;
   if (!env.writer) for (const x of rows.slice(-400)) {
@@ -126,7 +130,8 @@ export async function adoptRows(): Promise<void> {
     if (v.boss) x.boss = v.boss; else delete x.boss;
     any = true;
   }
-  const open = rows.filter((x, i) => i > rows.length - 400 && x.conv === null), db = open.length && !env.writer ? await history() : null;
+  const open = rows.filter((x, i) => (i > rows.length - 400 || x.t >= since) && x.conv === null), db = open.length && !env.writer ? await history() : null;
+  if (!open.length) since = Infinity;
   const tell = () => { if (any) { allIsNew(); bump("rows"); bump("tasks"); } };
   if (!db) { tell(); return; }
   const stored = new Map((await all<Row>(db, "requests", between(open[0]!.t - 10_000, Infinity)).catch(() => [])).map((x) => [rowKey(x), x]));
