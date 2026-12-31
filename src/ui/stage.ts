@@ -1,6 +1,6 @@
 /* The stage: how fast it was, who was at work and how full the context was, one below the other on one axis of
  * time. The past is in the middle, the present on the right, where every line ends. */
-import { clamp, sumOf } from "../shared/base.ts";
+import { clamp } from "../shared/base.ts";
 import { age, digits, duration, fmtRate, fromTo, share, short, when, whole } from "../shared/format.ts";
 import type { Frame, LaneData, SlotNow, SpanFacts } from "../shared/protocol.ts";
 import { Seg } from "../shared/protocol.ts";
@@ -23,13 +23,13 @@ const AXIS = 19, MARGIN = 28;
 const BAR = (): number => document.querySelector<HTMLElement>("footer.bar")?.offsetHeight ?? 0;
 const CONTEXT_HEAT = [0.75, 0.85, 0.92, 0.98];
 /** The top of the strip: all of the context only when much of it is in use, else a small conversation would be a flat line. */
-const ctxCap = (c: NonNullable<Frame["context"]>): number => { const top = roundUp(Math.max(8000, c.most * 1.12)); return c.limit && top > c.limit * 0.62 ? c.limit : top; };
+const ctxCap = (c: NonNullable<Frame["context"]>): number => { const top = roundUp(Math.max(8000, c.most * 1.12)); return c.limit && top > c.limit * 0.62 && c.most <= c.limit ? c.limit : top; };
 interface Hit { lane: number; k: number; ref: number }
 /** `tops` and `highs` = where every lane lies: those of the summaries are only half as high. */
 interface Rows { speed: number; tops: number[]; highs: number[]; end: number; ctx: number; height: number }
 
 const node = h("section", { class: "card stage", "aria-label": "Speed, timeline and context" }), strip = h("div", { class: "figures" }), body = h("div", { class: "stage-body" });
-const names = h("div", { class: "lane-names" }), win = h("div", { class: "stage-window", tabindex: "0", "aria-label": "Chart. Arrow keys step through time, Enter pins a moment, plus and minus zoom" }), nowBox = h("div", { class: "stage-now" });
+const names = h("div", { class: "lane-names" }), win = h("div", { class: "stage-window", tabindex: "0", role: "application", "aria-label": "Chart. Arrow keys step through time, Enter pins a moment, plus and minus zoom" }), nowBox = h("div", { class: "stage-now" });
 const head = h("i", { class: "head", hidden: true });
 let frame: Frame | null = null, rows: Rows = { speed: 178, tops: [184], highs: [22], end: 206, ctx: 56, height: 0 }, genTop = 100, readTop = 1000, plotW = 0;
 let hit: Hit | null = null, drag: { x: number; from: number; id: number } | null = null, sweep: [number, number] | null = null, pointer: { x: number; y: number; cx: number; cy: number } | null = null;
@@ -79,7 +79,8 @@ function move(f: Frame): void {
   const start = was && f.to >= was && f.to - was < glide.every * 2.5 ? was : f.to - glide.every - rest, lag = f.to - start;
   glide.rate = clamp((lag - rest) / glide.every, 0.7, 1.4);
   Object.assign(glide, { on: true, edge: start, at: performance.now() });
-  if (lag > 1) glide.anim = data.canvas.animate([{ transform: `translate3d(${lag * k}px,0,0)` }, { transform: "translate3d(0,0,0)" }], { duration: lag / glide.rate, easing: "linear", fill: "both" });
+  /* in steps of half a pixel of the screen: finer nobody can see it, and every step makes the graphics card put the whole chart together anew */
+  if (lag > 1) glide.anim = data.canvas.animate([{ transform: `translate3d(${lag * k}px,0,0)` }, { transform: "translate3d(0,0,0)" }], { duration: lag / glide.rate, easing: `steps(${Math.max(1, Math.round(lag * k * (devicePixelRatio || 1) * 2))})`, fill: "both" });
 }
 
 /* ── the picture of the past ── */
@@ -99,14 +100,14 @@ const data = new Sheet(win, (ctx, w, height) => {
   ctx.font = "10.5px " + FONT;
   const bottom = height - AXIS, R = W + MARGIN;
   for (const v of valueTicks(0, genTop, 3)) { ctx.fillStyle = v ? LINE : "#2c3a4a"; ctx.fillRect(0, Math.round(yGen(v)), R, 1); }
-  rows.tops.forEach((y, i) => { ctx.fillStyle = "#141c27"; ctx.fillRect(0, y + 1, R, rows.highs[i] - 3); });
+  rows.tops.forEach((y, i) => { ctx.fillStyle = "#141c27"; ctx.fillRect(0, y + 1, R, rows.highs[i]! - 3); });
   if (rows.ctx && f.context) { ctx.fillStyle = LINE; ctx.fillRect(0, ctxTop() + rows.ctx, R, 1); ctx.fillRect(0, Math.round(ctxTop() + rows.ctx / 2), R, 1); }
   /* the grid of time */
   ctx.textAlign = "center";
   const ticks = timeTicks(f.from, f.to, Math.max(2, W / 92));
   for (const t of ticks) { const px = Math.round(x(t.t - f.from)); ctx.fillStyle = t.strong ? "#2c3a4a" : "#18212d"; ctx.fillRect(px, TOP, 1, bottom - TOP + 3); ctx.fillStyle = t.strong ? DIM : MUTE; const half = ctx.measureText(t.text).width / 2; if (px > half && px < W - half + 2) label(ctx, t.text, px, height - 9); }
   drawSpeed(ctx, f, x);
-  f.lanes.forEach((l, i) => drawLane(ctx, l, laneY(i), rows.highs[i] - 3, x));
+  f.lanes.forEach((l, i) => drawLane(ctx, l, laneY(i), rows.highs[i]! - 3, x));
   drawWaiting(ctx, f, x);
   drawContext(ctx, f, W);
   shadeSpan(ctx, x);
@@ -124,7 +125,7 @@ function shadeSpan(ctx: Ctx, x: (t: number) => number): void {
 }
 /** What the strip of the context comes up to in a stretch: that of all slots together, as it is drawn. */
 function highest(f: Frame, s: SpanFacts): number {
-  const c = f.context, own = s.tiles.context ?? 0;
+  const c = f.context, own = s.tiles["context"] ?? 0;
   if (!c || s.one) return own;
   /* a column of hours is as high as it was at most, wherever in it that was */
   const step = (f.to - f.from) / c.columns, beside = f.long ? step / 2 : 0;
@@ -170,7 +171,7 @@ function drawLane(ctx: Ctx, l: LaneData, top: number, height: number, x: (t: num
   /* the pauses first: thin lines behind the requests */
   for (const [kind, dash, stroke] of [[Seg.tools, [], TOOLS], [Seg.agents, [4, 4], "#7f8ea1"], [Seg.summary, [1.5, 3], "#7f8ea1"]] as const) {
     ctx.beginPath();
-    for (let k = 0; k < kinds.length; k++) if (kinds[k] === kind) { ctx.moveTo(x(spans[k * 2]), mid); ctx.lineTo(x(spans[k * 2 + 1]), mid); }
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === kind) { ctx.moveTo(x(spans[k * 2]!), mid); ctx.lineTo(x(spans[k * 2 + 1]!), mid); }
     ctx.setLineDash(dash as unknown as number[]);
     ctx.strokeStyle = stroke;
     ctx.lineWidth = 1.25;
@@ -182,42 +183,42 @@ function drawLane(ctx: Ctx, l: LaneData, top: number, height: number, x: (t: num
     ctx.beginPath();
     /* no request may vanish, but what is mostly writing must not look like reading: over a day each part is a fraction of a pixel */
     const least = kind === Seg.gen ? 0.75 : 0.15;
-    for (let k = 0; k < kinds.length; k++) if (kinds[k] === kind) { const a = x(spans[k * 2]), b = x(spans[k * 2 + 1]), wide = Math.max(least, b - a); if (wide > 5) ctx.roundRect(a, y, wide, height, 2); else ctx.rect(a, y, wide, height); }
+    for (let k = 0; k < kinds.length; k++) if (kinds[k] === kind) { const a = x(spans[k * 2]!), b = x(spans[k * 2 + 1]!), wide = Math.max(least, b - a); if (wide > 5) ctx.roundRect(a, y, wide, height, 2); else ctx.rect(a, y, wide, height); }
     ctx.fill();
   }
   /* inside a request: how fast it was, all on the same scale, so what one gives up another gets */
   ctx.fillStyle = color;
   ctx.beginPath();
-  for (let i = 0; i < l.pace.length; i += 3) { const a = x(l.pace[i]), b = x(l.pace[i + 1]), up = Math.max(1.5, Math.min(1, l.pace[i + 2] / genTop) * height); ctx.rect(a, y + height - up, Math.max(0.75, b - a), up); }
-  if (!l.pace.length) for (let k = 0; k < kinds.length; k++) if (kinds[k] === Seg.gen) ctx.rect(x(spans[k * 2]), y + height * 0.35, Math.max(0.75, x(spans[k * 2 + 1]) - x(spans[k * 2])), height * 0.65);
+  for (let i = 0; i < l.pace.length; i += 3) { const a = x(l.pace[i]!), b = x(l.pace[i + 1]!), up = Math.max(1.5, Math.min(1, l.pace[i + 2]! / genTop) * height); ctx.rect(a, y + height - up, Math.max(0.75, b - a), up); }
+  if (!l.pace.length) for (let k = 0; k < kinds.length; k++) if (kinds[k] === Seg.gen) ctx.rect(x(spans[k * 2]!), y + height * 0.35, Math.max(0.75, x(spans[k * 2 + 1]!) - x(spans[k * 2]!)), height * 0.65);
   ctx.fill();
   ctx.globalAlpha = 1;
 }
 /** Requests that had to wait for a free slot. */
 function drawWaiting(ctx: Ctx, f: Frame, x: (t: number) => number): void {
   ctx.fillStyle = HOLD;
-  for (let i = 0; i < f.waiting.length; i += 3) ctx.fillRect(x(f.waiting[i]), rows.speed + 2, Math.max(1.5, x(f.waiting[i + 1]) - x(f.waiting[i])), 3);
+  for (let i = 0; i < f.waiting.length; i += 3) ctx.fillRect(x(f.waiting[i]!), rows.speed + 2, Math.max(1.5, x(f.waiting[i + 1]!) - x(f.waiting[i]!)), 3);
 }
 function drawContext(ctx: Ctx, f: Frame, W: number): void {
   const c = f.context;
   if (!c || !rows.ctx) return;
   const top = ctxTop(), height = rows.ctx, cap = ctxCap(c), step = W / c.columns, y = (v: number) => top + height - Math.min(1.02, v / cap) * height, sum = new Float32Array(c.columns);
   for (let s = 0; s < c.slots; s++) for (let k = 0; k < c.columns;) {
-    const size = c.sizes[s * c.columns + k];
+    const size = c.sizes[s * c.columns + k]!;
     if (!(size > 0)) { k++; continue; }
-    const who = c.owners[s * c.columns + k], from = k;
-    while (k < c.columns && c.sizes[s * c.columns + k] > 0 && c.owners[s * c.columns + k] === who) k++;
+    const who = c.owners[s * c.columns + k]!, from = k;
+    while (k < c.columns && c.sizes[s * c.columns + k]! > 0 && c.owners[s * c.columns + k] === who) k++;
     ctx.beginPath();
-    for (let q = from; q < k; q++) { const px = q * step, py = y(sum[q] + c.sizes[s * c.columns + q]); if (q === from) ctx.moveTo(px, py); else ctx.lineTo(px, py); ctx.lineTo(px + step, py); }
-    for (let q = k - 1; q >= from; q--) { const py = y(sum[q]); ctx.lineTo((q + 1) * step, py); ctx.lineTo(q * step, py); }
+    for (let q = from; q < k; q++) { const px = q * step, py = y(sum[q]! + c.sizes[s * c.columns + q]!); if (q === from) ctx.moveTo(px, py); else ctx.lineTo(px, py); ctx.lineTo(px + step, py); }
+    for (let q = k - 1; q >= from; q--) { const py = y(sum[q]!); ctx.lineTo((q + 1) * step, py); ctx.lineTo(q * step, py); }
     const p = c.people[who];
     ctx.fillStyle = alpha(p?.name ? (p.no ? personColor(p.no) : "#94a3b5") : "#5d6b7d", view.only !== null && p?.id !== view.only ? 0.15 : 0.55);
     ctx.fill();
-    for (let q = from; q < k; q++) sum[q] += c.sizes[s * c.columns + q];
+    for (let q = from; q < k; q++) sum[q]! += c.sizes[s * c.columns + q]!;
   }
   /* the upper edge warms up as the room runs out */
   if (!c.limit) return;
-  for (let k = 0; k < c.columns; k++) { const n = heatOf(sum[k] / c.limit, CONTEXT_HEAT); if (n) { ctx.fillStyle = HEAT[n - 1]; ctx.fillRect(k * step, y(sum[k]) - 1, step + 0.5, 2); } }
+  for (let k = 0; k < c.columns; k++) { const n = heatOf(sum[k]! / (c.limits?.[k] ?? c.limit), CONTEXT_HEAT); if (n) { ctx.fillStyle = HEAT[n - 1]!; ctx.fillRect(k * step, y(sum[k]!) - 1, step + 0.5, 2); } }
 }
 function drawMarks(ctx: Ctx, x: (t: number) => number, bottom: number): void {
   if (!frame) return;
@@ -250,25 +251,25 @@ function trackPointer(): void {
   show(cross, on_);
   if (sweep) { const a = xAt(Math.min(...sweep)), b = xAt(Math.max(...sweep)); put(sweepBox, a, 0); setStyle(sweepBox, "width", Math.max(1, b - a).toFixed(1) + "px"); }
   let a = Infinity, b = -Infinity;
-  if (frame && hit && hit.ref >= 0 && hover.by === win && !sweep) { const l = frame.lanes[hit.lane]; if (l) for (let k = 0; k < l.kinds.length; k++) if (l.refs[k] === hit.ref) { a = Math.min(a, l.spans[k * 2]); b = Math.max(b, l.spans[k * 2 + 1]); } }
+  if (frame && hit && hit.ref >= 0 && hover.by === win && !sweep) { const l = frame.lanes[hit.lane]; if (l) for (let k = 0; k < l.kinds.length; k++) if (l.refs[k] === hit.ref) { a = Math.min(a, l.spans[k * 2]!); b = Math.max(b, l.spans[k * 2 + 1]!); } }
   show(outline, b > a);
-  if (b > a) { put(outline, xAt(a + frame!.from) - 1, laneY(hit!.lane)); setStyle(outline, "width", Math.max(4, (b - a) / span() * plotW + 2).toFixed(1) + "px"); setStyle(outline, "height", rows.highs[hit!.lane] - 1 + "px"); }
-  if (on_) put(cross, Math.round(xAt(t!)), 0);
+  if (b > a) { put(outline, xAt(a + frame!.from) - 1, laneY(hit!.lane)); setStyle(outline, "width", Math.max(4, (b - a) / span() * plotW + 2).toFixed(1) + "px"); setStyle(outline, "height", rows.highs[hit!.lane]! - 1 + "px"); }
+  if (on_) put(cross, Math.round(xAt(t)), 0);
   [[frame?.gen.curve, yGen], [frame?.read.curve, yRead]].forEach((q, i) => {
-    const [c, y] = q as [Frame["gen"]["curve"] | undefined, (v: number) => number], v = on_ && c ? valueAt(c, t! - frame!.from) : null;
-    show(dots[i], v !== null);
-    if (v !== null) put(dots[i], xAt(t!), y(v));
+    const [c, y] = q as [Frame["gen"]["curve"] | undefined, (v: number) => number], v = on_ && c ? valueAt(c, t - frame!.from) : null;
+    show(dots[i]!, v !== null);
+    if (v !== null) put(dots[i]!, xAt(t!), y(v));
   });
 }
 
 /* ── what is under the pointer ── */
 const hitAt = (px: number, y: number): Hit | null => {
   if (!frame) return null;
-  const i = rows.tops.findIndex((top, k) => y >= top && y < top + rows.highs[k]), l = frame.lanes[i];
+  const i = rows.tops.findIndex((top, k) => y >= top && y < top + rows.highs[k]!), l = frame.lanes[i];
   if (!l) return null;
   const t = timeAt(px) - frame.from, slack = span() / Math.max(1, plotW) * 3;
   let best: Hit | null = null, near = slack;
-  for (let k = 0; k < l.kinds.length; k++) { const a = l.spans[k * 2], b = l.spans[k * 2 + 1], d = t < a ? a - t : t > b ? t - b : 0; if (d < near || (d === 0 && near === 0 && l.refs[k] >= 0)) { near = d; best = { lane: i, k, ref: l.refs[k] }; } }
+  for (let k = 0; k < l.kinds.length; k++) { const a = l.spans[k * 2]!, b = l.spans[k * 2 + 1]!, d = t < a ? a - t : t > b ? t - b : 0; if (d < near || (d === 0 && near === 0 && l.refs[k]! >= 0)) { near = d; best = { lane: i, k, ref: l.refs[k]! }; } }
   return best;
 };
 /* a request that the pointer rests on is lit up on all the other charts too */
@@ -285,7 +286,7 @@ function tell(): void {
   if (!frame || !pointer || hover.t === null) { if (hover.by === win) hideTip(); return; }
   const t = hover.t - frame.from, lines: TipLine[] = [], g = valueAt(frame.gen.curve, t), r = valueAt(frame.read.curve, t), c = frame.context;
   if (hit && hit.ref >= 0) {
-    const q = frame.refs[hit.ref], l = frame.lanes[hit.lane], color = personColor(l.who.no);
+    const q = frame.refs[hit.ref]!, l = frame.lanes[hit.lane]!, color = personColor(l.who.no);
     if (q.gen) lines.push({ color, name: "generated", value: short(q.gen), more: q.tps ? "at " + fmtRate(q.tps) + " tok/s" : "so far" });
     lines.push({ color: READ, name: "read", value: short(q.read), more: q.readSec ? "in " + duration(q.readSec) : "" });
     if (q.cached) lines.push({ name: "from cache", value: short(q.cached) });
@@ -293,19 +294,19 @@ function tell(): void {
     showTip(pointer.cx, pointer.cy, tipLines(`${l.who.name}, ${duration(q.sec)}${q.on ? ", running" : ""}`, lines, q.on ? "" : "Click for details"));
     return;
   }
-  const many = hover.span ? 0 : linked.times.size, up = frame.gen.curve.hi ? valueAt({ t: frame.gen.curve.t, v: frame.gen.curve.hi }, t) : null;
+  const many = hover.span ? 0 : linked.many, up = frame.gen.curve.hi ? valueAt({ t: frame.gen.curve.t, v: frame.gen.curve.hi }, t) : null;
   lines.push({ color: GEN, name: "generating", value: g === null ? "—" : fmtRate(g), more: g === null ? "" : "tok/s" + (up !== null && up > g * 1.08 ? ", up to " + fmtRate(up) : "") });
   if (r !== null) lines.push({ color: READ, name: "reading", value: fmtRate(r), more: "tok/s" });
   if (many > 1) lines.push({ name: "at the same time", value: whole(many), more: "requests" });
-  if (hit) { const l = frame.lanes[hit.lane]; lines.push({ color: personColor(l.who.no), name: l.who.name, value: GAP_NAMES[l.kinds[hit.k]] ?? "", more: duration((l.spans[hit.k * 2 + 1] - l.spans[hit.k * 2]) / 1000) }); }
+  if (hit) { const l = frame.lanes[hit.lane]!; lines.push({ color: personColor(l.who.no), name: l.who.name, value: GAP_NAMES[l.kinds[hit.k]!] ?? "", more: duration((l.refs[hit.k]! < -1 ? -l.refs[hit.k]! : l.spans[hit.k * 2 + 1]! - l.spans[hit.k * 2]!) / 1000) }); }
   if (c) {
     const k = clamp(Math.floor(t / span() * c.columns), 0, c.columns - 1);
     let sum = 0;
     const own: TipLine[] = [];
-    for (let s = 0; s < c.slots; s++) { const v = c.sizes[s * c.columns + k], p = c.people[c.owners[s * c.columns + k]]; if (v > 0) { sum += v; own.push({ color: p?.name ? personColor(p.no) : "#5d6b7d", name: p?.name || "other", value: short(v) }); } }
-    if (sum) { lines.push({ name: "context", value: short(sum), more: c.limit ? share(sum / c.limit * 100) : "" }); if (own.length > 1) lines.push(...own); }
+    for (let s = 0; s < c.slots; s++) { const v = c.sizes[s * c.columns + k]!, p = c.people[c.owners[s * c.columns + k]!]; if (v > 0) { sum += v; own.push({ color: p?.name ? personColor(p.no) : "#5d6b7d", name: p?.name || "other", value: short(v) }); } }
+    if (sum) { lines.push({ name: "context", value: short(sum), more: c.limit ? share(sum / (c.limits?.[k] ?? c.limit) * 100) : "" }); if (own.length > 1) lines.push(...own); }
   }
-  for (let i = 0; i < frame.waiting.length; i += 3) if (t >= frame.waiting[i] && t <= frame.waiting[i + 1]) lines.push({ color: HOLD, name: "waiting for a slot", value: String(frame.waiting[i + 2]) });
+  for (let i = 0; i < frame.waiting.length; i += 3) if (t >= frame.waiting[i]! && t <= frame.waiting[i + 1]!) lines.push({ color: HOLD, name: "waiting for a slot", value: String(frame.waiting[i + 2]) });
   showTip(pointer.cx, pointer.cy, tipLines(when(hover.t), lines, eventAt(hover.t, span() / Math.max(1, plotW) * 4)));
 }
 function follow(e: PointerEvent | MouseEvent): void {
@@ -327,13 +328,15 @@ function point(): void {
   tell();
 }
 win.addEventListener("pointermove", (e) => {
+  if (drag && !e.buttons) { drag = null; sweep = null; win.classList.remove("sweeping"); trackPointer(); }
   if (drag && e.pointerId === drag.id) { const box = win.getBoundingClientRect(), x = clamp(e.clientX - box.left, 0, plotW); if (sweep || Math.abs(x - drag.x) > 4) { sweep = [drag.from, timeAt(x)]; win.classList.add("sweeping"); } }
   follow(e);
   if (sweep) trackPointer();
 });
 win.addEventListener("pointerleave", () => { if (drag) return; pointer = null; hit = null; hideTip(); setHover(null); light("", null); });
 win.addEventListener("pointerdown", (e) => {
-  if (e.button || !frame) return;
+  if (!e.isPrimary) { drag = null; sweep = null; win.classList.remove("sweeping"); trackPointer(); return; }
+  if (e.button || e.ctrlKey || !frame) return;
   const x = clamp(e.clientX - win.getBoundingClientRect().left, 0, plotW);
   drag = { x, from: timeAt(x), id: e.pointerId };
   if (e.pointerType === "mouse") win.setPointerCapture(e.pointerId);
@@ -345,7 +348,7 @@ win.addEventListener("pointerup", (e) => {
   if (!was || !frame) return;
   if (range) { const [a, b] = [Math.min(...range), Math.max(...range)]; if (b - a >= LEAST_SPAN) setRange(a, b); hideTip(); trackPointer(); return; }
   follow(e);
-  if (hit && hit.ref >= 0) { const q = frame.refs[hit.ref]; if (!q.on) { hideTip(); inspect(q.t, e.clientX, e.clientY); } return; }
+  if (hit && hit.ref >= 0) { const q = frame.refs[hit.ref]!; if (!q.on) { hideTip(); void inspect(q.t, { x: e.clientX, y: e.clientY }); } return; }
   const g = valueAt(frame.gen.curve, timeAt(was.x) - frame.from);
   togglePin(timeAt(was.x), span() / Math.max(1, plotW) * 6, "Speed", g === null ? "" : fmtRate(g) + " tok/s");
 });
@@ -404,12 +407,12 @@ function fill(f: Frame): void {
   const last = f.gen.last;
   setText(figs.last.value, last ? fmtRate(last.v) : "—");
   showAge();
-  setTitle(figs.last.box, last ? `Finished at ${when(last.t)}` + (last.many > 1.2 ? `, with ${digits(last.many - 1, 1)} others at the same time on average` : ", while no other was running") : "");
+  setTitle(figs.last.box, last ? `Finished at ${when(last.t)}` + (last.many > 1 ? `, with up to ${last.many - 1} other${last.many === 2 ? "" : "s"} at the same time` : ", while no other was running") : "");
   setText(figs.read.value, r ? whole(r.avg) : "—"); setText(figs.read.sub, r ? [f.read.last ? "last " + whole(f.read.last.v) : "", "up to " + whole(r.hi)].filter(Boolean).join(", ") : "nothing read");
   setTitle(figs.read.box, r ? [`How fast prompts were read: ${whole(r.avg)} tokens per second on average, ${whole(r.lo)} to ${whole(r.hi)} in single seconds`, r.many >= 1.15 ? `${whole(r.per)} each, ${digits(r.many, 1)} at once` : "", f.read.before ? `${whole(f.read.before)} in the time of the same length before` : "", f.read.last ? `Last request: ${whole(f.read.last.v)}, at ${when(f.read.last.t)}` : ""].filter(Boolean).join("\n") + more : "");
   setText(figs.busy.value, share(Math.min(100, f.busy / len * 100)));
   let queue = 0;
-  for (let i = 2; i < f.waiting.length; i += 3) queue = Math.max(queue, f.waiting[i]);
+  for (let i = 2; i < f.waiting.length; i += 3) queue = Math.max(queue, f.waiting[i]!);
   figs.busy.sub.replaceChildren(...[k.requests ? `${whole(k.requests)} request${k.requests === 1 ? "" : "s"}, ${duration(f.busy)}` : f.busy >= 1 ? `none ended, ${duration(f.busy)}` : "no requests", queue ? h("span", { class: "warn" }, `, up to ${queue} waited`) : ""].filter(Boolean));
   setTitle(figs.busy.box, "Share of the time in which the model was reading or generating" + (len < here * 0.97 ? `: of the ${duration(len)} in which the server was on, as far as that is known` : "") + "\nClick to see how many requests ran at once");
   showKeys(f);
@@ -431,7 +434,7 @@ function showCells(): void {
   while (cells.children.length < list.length) cells.append(h("i", null, h("b")));
   list.forEach((s, i) => {
     const n = cells.children[i] as HTMLElement, q = l?.slots.find((x) => x.slot === s.id), who = q ? q.who : s.who, holds = q ? q.ctx : s.state === "free" ? s.holds : 0, doing = q?.state ?? "free";
-    n.dataset.state = doing;
+    n.dataset["state"] = doing;
     setStyle(n.firstElementChild as HTMLElement, "transform", `scaleX(${s.nCtx && holds ? Math.max(0.07, Math.min(1, holds / s.nCtx)).toFixed(3) : 0})`);
     setStyle(n.firstElementChild as HTMLElement, "background", who ? personColor(who.no) : TOOLS);
     setTitle(n, `Slot ${s.id}: ${DOING[doing]}${who && (q || holds) ? ", " + who.name : ""}, ${holds ? `${whole(holds)} of ${whole(s.nCtx)} tokens` : "empty"}\nClick for the table of slots`);
@@ -445,13 +448,13 @@ function showNow(): void {
   showAge();
   const l = state.live;
   if (!l) return;
-  const bad = l.health.level, off = l.connected === "off", reads = l.slots.some((s) => s.state === "read"), writes = l.slots.some((s) => s.state === "gen");
+  const bad = l.health.level, off = l.connected !== "on", reads = l.slots.some((s) => s.state === "read"), writes = l.slots.some((s) => s.state === "gen");
   /* "…": it has begun, but how fast it is shows only after a moment */
   for (const [side, v, on_] of [[now.gen, l.gen, writes], [now.read, l.read, reads]] as const) { setText(side.value, state.paused || off ? "—" : v !== null ? fmtRate(v) : on_ ? "…" : "0"); side.box.classList.toggle("on", !state.paused && !off && (v !== null || on_)); }
   setStyle(now.read.box, "top", Math.round(zero()) + 3 + "px");
-  now.box.dataset.phase = state.paused ? "paused" : off ? "off" : l.gen === null && l.phase === "reading" ? "reading" : l.phase;
-  now.box.dataset.level = bad;
-  setText(now.state.lastElementChild!, state.paused ? "Paused" : l.connected === "starting" ? "Connecting…" : l.health.label || STATES[l.phase]);
+  now.box.dataset["phase"] = state.paused ? "paused" : off ? "off" : l.gen === null && l.phase === "reading" ? "reading" : l.phase;
+  now.box.dataset["level"] = bad;
+  setText(now.state.lastElementChild!, state.paused ? "Paused" : l.health.label || (l.connected === "starting" ? "Connecting…" : STATES[l.phase]));
   const slow = !l.health.label && l.slow, asleep = l.phase === "idle" && !l.health.label && !!state.server?.asleep;
   if (asleep && !state.paused) setText(now.state.lastElementChild!, "Asleep");
   setText(now.sub.firstElementChild!, slow || (l.health.label ? l.health.sub : asleep ? "the next request loads the model again" : l.activity));
@@ -464,11 +467,11 @@ function showNow(): void {
   keyed(live, lanes, (_x) => String(lanes.indexOf(_x)), () => "", () => h("div", { class: "lane-row" }, h("span", { class: "lane-bar" }, h("i")), h("b"), h("span")));
   const free = new Set(l.slots), streams: { y: number; color: string; slot: SlotNow }[] = [];
   lanes.forEach((lane, i) => {
-    const row = live.children[i] as HTMLElement, s = frame!.live ? [...free].find((q) => sameLane(lane, q)) : undefined, [bar, value, text] = row.children as unknown as HTMLElement[];
+    const row = live.children[i] as HTMLElement, s = frame!.live ? [...free].find((q) => sameLane(lane, q)) : undefined, [bar, value, text] = row.children as unknown as [HTMLElement, HTMLElement, HTMLElement];
     if (s) free.delete(s);
     setStyle(row, "top", laneY(i) + "px");
     setStyle(row, "height", rows.highs[i] + "px");
-    row.dataset.state = s?.state ?? "";
+    row.dataset["state"] = s?.state ?? "";
     row.classList.toggle("low", lane.who.no === -2);
     setStyle(bar.firstElementChild as HTMLElement, "transform", `scaleX(${s?.state === "read" && s.share !== null ? s.share.toFixed(3) : 0})`);
     const all = `In this period: ${whole(lane.gen)} tokens generated in ${lane.n} request${lane.n === 1 ? "" : "s"}, at work for ${duration(lane.ms / 1000)}`;
@@ -476,29 +479,30 @@ function showNow(): void {
     setText(value, s.state === "gen" ? (s.tps ? fmtRate(s.tps) + "/s" : "…") : s.state === "read" ? (s.share !== null ? Math.round(s.share * 100) + "%" : "reading") : "paused");
     setText(text, s.state === "gen" ? short(s.gen) + " tok" : s.state === "read" ? (s.left !== null && s.left > 1 ? duration(Math.round(s.left)) + " left" : s.tps ? short(s.tps) + "/s" : "") : "context full");
     setTitle(row, `Slot ${s.slot}: ${s.state === "gen" ? `generating, ${whole(s.gen)} tokens so far` : s.state === "read" ? `reading its prompt, ${whole(s.read)} tokens so far` : "paused until there is room in the shared context"}, ${whole(s.ctx)} tokens of context\n${all}`);
-    if (s.state === "gen") streams.push({ y: laneY(i) + rows.highs[i] / 2 - 0.5, color: personColor(lane.who.no), slot: s });
+    if (s.state === "gen") streams.push({ y: laneY(i) + rows.highs[i]! / 2 - 0.5, color: personColor(lane.who.no), slot: s });
   });
   stream.feed(streams, l.now, rows.height);
   const c = frame?.context;
   show(ctxNow, !!c && rows.ctx > 0);
   if (c && rows.ctx) {
-    /* the last column of a long period tells what was in it at most. What is in it now is told as in the tile */
-    const { now: held, used } = frame!.kpis.context, sum = (frame!.long && frame!.live ? Math.max(sumOf(held, (p) => p.size), used) : 0) || lastSum(c);
+    /* what is in it now comes with every look, a picture of a long period only twice a minute. A stretch in the past tells of its end, and there the context may have had another size */
+    const k = frame!.live ? -1 : lastFull(c), sum = frame!.live ? l.held : k < 0 ? 0 : sumAt(c, k), limit = c.limits?.[k] ?? c.limit;
     setStyle(ctxNow, "top", ctxTop() + "px");
     setText(ctxNow.firstElementChild!, sum ? short(sum) : "—");
-    setText(ctxNow.children[1], sum && c.limit ? share(sum / c.limit * 100) + " of the context" : "context");
+    setText(ctxNow.children[1]!, sum && limit ? share(sum / limit * 100) + " of the context" : "context");
     setText(ctxNow.lastElementChild!, c.most > sum * 1.03 ? "largest " + short(c.most) : "");
-    const n = heatOf(c.limit ? sum / c.limit : 0, CONTEXT_HEAT);
-    setStyle(ctxNow, "--heat", n ? HEAT[n - 1] : TEXT);
+    const n = heatOf(limit ? sum / limit : 0, CONTEXT_HEAT);
+    setStyle(ctxNow, "--heat", n ? HEAT[n - 1]! : TEXT);
   }
   showHead();
 }
 const sameLane = (l: LaneData, s: SlotNow): boolean => (l.ids.length ? !!s.who && (l.ids.includes(s.who.id!) || (s.who.no === -3 && l.who.no === -3) || (s.who.no === -2 && l.who.no === -2 && !l.ids.some((id) => state.live!.slots.some((q) => q !== s && q.who?.id === id)))) : l.who.name === "Slot " + s.slot);
-const sumAt = (c: NonNullable<Frame["context"]>, k: number): number => { let sum = 0; for (let s = 0; s < c.slots; s++) sum += c.sizes[s * c.columns + k]; return sum; };
-const lastSum = (c: NonNullable<Frame["context"]>): number => { for (let k = c.columns - 1; k >= 0; k--) { const sum = sumAt(c, k); if (sum) return sum; } return 0; };
+const sumAt = (c: NonNullable<Frame["context"]>, k: number): number => { let sum = 0; for (let s = 0; s < c.slots; s++) sum += c.sizes[s * c.columns + k]!; return sum; };
+/** The last column in which there is anything, or -1. */
+const lastFull = (c: NonNullable<Frame["context"]>): number => { for (let k = c.columns - 1; k >= 0; k--) if (sumAt(c, k)) return k; return -1; };
 /** The bright point where the line ends. */
 function showHead(): void {
-  const f = frame, c = f?.gen.curve, on_ = !!f && f.live && !f.long && state.live?.gen != null && !!c?.t.length && !state.paused;
+  const f = frame, c = f?.gen.curve, on_ = !!f && f.live && !f.long && typeof state.live?.gen === "number" && !!c?.t.length && !state.paused;
   show(head, on_);
   if (!on_ || !f || !c) return;
   const at = edge() - f.from, y = valueAt(c, at) ?? lastValue(c.v) ?? 0;
@@ -510,24 +514,28 @@ function showHead(): void {
   /* it rides on the line: where that will be at the edge is known already */
   const frames: Keyframe[] = [{ transform: place(y), offset: 0 }];
   let far = 0;
-  for (let i = Math.max(0, c.t.length - 40); i < c.t.length; i++) if (c.t[i] > at && c.v[i] === c.v[i]) { far = Math.max(far, Math.abs(yGen(c.v[i]) - yGen(y))); frames.push({ transform: place(c.v[i]), offset: Math.min(1, (c.t[i] - at) / left) }); }
+  for (let i = Math.max(0, c.t.length - 40); i < c.t.length; i++) if (c.t[i]! > at && c.v[i] === c.v[i]) { far = Math.max(far, Math.abs(yGen(c.v[i]!) - yGen(y))); frames.push({ transform: place(c.v[i]!), offset: Math.min(1, (c.t[i]! - at) / left) }); }
   /* one that stays where it is would keep the page at work sixty times a second for nothing */
   if (far < 0.4) return;
   frames.push({ ...frames[frames.length - 1], offset: 1 });
   ride = head.animate(frames, { duration: Math.max(1, left / glide.rate), fill: "forwards" });
 }
-const lastValue = (v: ArrayLike<number>): number | null => { for (let i = v.length - 1; i >= 0; i--) if (v[i] === v[i]) return v[i]; return null; };
+const lastValue = (v: ArrayLike<number>): number | null => { for (let i = v.length - 1; i >= 0; i--) if (v[i] === v[i]) return v[i]!; return null; };
 
 /* ── the names ── */
+let named: HTMLElement | null = null;
 function showNames(): void {
   const lanes = frame?.lanes ?? [];
   keyed(names, lanes, (l) => String(lanes.indexOf(l)), (l) => [l.who.name, l.who.no, l.full, l.ids.join(), view.only !== null && l.ids.includes(view.only), rows.highs[lanes.indexOf(l)]].join("|"), (l) => {
-    const on_ = view.only !== null && l.ids.includes(view.only);
-    return h("button", { class: "lane-name" + (l.who.no === -2 ? " low" : ""), style: `top:${laneY(lanes.indexOf(l))}px;height:${rows.highs[lanes.indexOf(l)]}px`, title: l.full + (l.ids.length ? (on_ ? "\nClick to show all requests again" : "\nClick to list only its requests") : ""), "aria-pressed": String(on_),
-      onclick: () => { const id = l.ids[l.ids.length - 1]; if (id !== undefined) only(on_ ? view.only : id); }, onpointerenter: () => { const ids = l.ids.filter((id): id is number => typeof id === "number"); light("n" + ids.join(), ids.length ? { ids } : null); }, onpointerleave: () => light("", null) },
+    /* one that has not finished a request yet has no requests to be listed */
+    const on_ = view.only !== null && l.ids.includes(view.only), id = l.ids.findLast((q) => typeof q === "number");
+    return h("button", { class: "lane-name" + (l.who.no === -2 ? " low" : ""), style: `top:${laneY(lanes.indexOf(l))}px;height:${rows.highs[lanes.indexOf(l)]}px`, title: l.full + (id !== undefined ? (on_ ? "\nClick to show all requests again" : "\nClick to list only its requests") : ""), "aria-pressed": String(on_),
+      onclick: () => { if (id !== undefined) only(on_ ? view.only : id); }, onpointerenter: (e) => { named = e.currentTarget as HTMLElement; const ids = l.ids.filter((id): id is number => typeof id === "number"); light("n" + ids.join(), ids.length ? { ids } : null); }, onpointerleave: () => { named = null; light("", null); } },
       h("i", { class: "dot", style: `background:${personColor(l.who.no)}` }), h("span", null, l.who.name));
   });
   lanes.forEach((_l, i) => setStyle(names.children[i] as HTMLElement, "top", laneY(i) + "px"));
+  /* one that is gone never hears that the pointer has left it */
+  if (named && !named.isConnected) { named = null; light("", null); }
 }
 const ctxName = h("span", { class: "ctx-name" }, "Context");
 

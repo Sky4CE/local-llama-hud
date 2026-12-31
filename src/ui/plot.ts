@@ -1,6 +1,6 @@
 /* One line, or dots, or columns over time: the small charts beside the sensors and the large one. */
-import { clamp, MINUTE } from "../shared/base.ts";
-import { between, duration, fromTo, when, whole, withUnit } from "../shared/format.ts";
+import { clamp } from "../shared/base.ts";
+import { between, duration, fromTo, percent, stretchAround, when, whole, withUnit } from "../shared/format.ts";
 import { wholeOf, type Curve, type Facts, type SpanFacts } from "../shared/protocol.ts";
 import { area, label, Sheet, stretch, trace } from "./canvas.ts";
 import { linked } from "./link.ts";
@@ -11,7 +11,7 @@ import { hideTip, showTip, tipLines, type TipLine } from "./tip.ts";
 import { valueAt } from "./values.ts";
 
 export interface PlotData { curve: Curve; from: number; to: number; facts: Facts | null; kind?: "line" | "dots" | "columns" | "stems" | "parts"; step?: number; /** Of columns: how many requests each stands for. */ count?: ArrayLike<number>; /** What a column is made of, from the bottom up: writing, reading, paused, tools. The last one goes up to `end`. */ parts?: readonly ArrayLike<number>[]; end?: number }
-export interface Look { color: string; heat?: readonly number[] | null; domain?: readonly [number, number] | null; unit?: string; digits?: number; what: string; /** It counts something: no halves on its scale. */ count?: boolean }
+export interface Look { color: string; heat?: readonly number[] | null; domain?: readonly [number, number] | null; unit?: string; digits?: number; what: string; /** It counts something: no halves on its scale. */ count?: boolean; /** What a column of it is made of, if not of requests. */ each?: string; /** Where its line is torn there was nothing. */ gaps?: boolean }
 const live = new Set<Plot>();
 const boards = new Set<Board>();
 let shaded = false;
@@ -82,7 +82,7 @@ export class Plot {
     this.listen();
     live.add(this);
   }
-  remove(): void { this.gone.abort(); live.delete(this); this.sheet.remove(); }
+  remove(): void { this.gone.abort(); live.delete(this); this.sheet.remove(); if (hover.by === this) { setHover(null); hideTip(); } }
   set(data: PlotData | null): void {
     if (!data && !this.data) return;
     this.data = data;
@@ -110,15 +110,17 @@ export class Plot {
     if (!d) return null;
     const px = (d.to - d.from) / Math.max(1, this.right - this.left), at = t - d.from;
     if (at < -px || at > d.to - d.from + px * 2) return null;
-    if (d.kind && d.kind !== "line") { const i = this.nearest(t, here); return i < 0 ? null : d.curve.v[i]; }
-    return valueAt(d.curve, at, px * 6 + 1500);
+    if (d.kind && d.kind !== "line") { const i = this.nearest(t, here); return i < 0 ? null : d.curve.v[i]!; }
+    /* a reading of a sensor counts until the next one comes; where nothing was written there is no speed */
+    return valueAt(d.curve, at, this.look.gaps ? px : px * 6 + 1500);
   }
   /** Of a column that is made of several: each of them, or null. */
-  partsNear(t: number): number[] | null { const d = this.data, i = d?.parts && t >= d.from && t <= d.to ? this.nearest(t) : -1; return i < 0 ? null : d!.parts!.map((p) => p[i]); }
+  partsNear(t: number): number[] | null { const d = this.data, i = d?.parts && t >= d.from && t <= d.to ? this.nearest(t) : -1; return i < 0 ? null : d!.parts!.map((p) => p[i]!); }
   /** Whether a value belongs to a request that is lit up. Over many hours the moments in a curve are only good to some ms. */
   private lights(): (t: number) => boolean {
-    const d = this.data!, own = [...linked.times].filter((q) => q >= d.from - 9 && q <= d.to + 9).map((q) => q - d.from);
-    return (t) => own.some((q) => Math.abs(q - t) < 9);
+    /* the moments of a curve were rounded in the same way: over days a Float32 is off by a tenth of a second */
+    const { from } = this.data!, own = new Set([...linked.times].map((q) => Math.fround(q - from)));
+    return (t) => own.has(t);
   }
   /** Of single values: the one closest to a moment, or -1. For the pointer on another chart it is the request that ran at that
    * moment, wherever it ended, or the column that the moment lies in: twelve pixels of a small chart can be hours. */
@@ -126,8 +128,8 @@ export class Plot {
     const d = this.data!, at = t - d.from, px = (d.to - d.from) / Math.max(1, this.right - this.left), lit = !here && !d.step && linked.times.size ? this.lights() : null;
     let best = -1, near = lit ? Infinity : Math.max(px * (here ? 12 : 2), (d.step ?? 0) / 2);
     for (let i = 0; i < d.curve.t.length; i++) {
-      const q = Math.abs(d.curve.t[i] - at);
-      if (q >= near || (lit && !lit(d.curve.t[i]))) continue;
+      const q = Math.abs(d.curve.t[i]! - at);
+      if (q >= near || (lit && !lit(d.curve.t[i]!))) continue;
       if (!here && d.step) { const [a, b] = this.stretchOf(i); if (t < a || t > b) continue; }
       near = q; best = i;
     }
@@ -135,12 +137,12 @@ export class Plot {
   }
   /** What a column stands for: from full hours of the local time, as the engine cuts them, but no further than the chart goes, or than there is anything. */
   private stretchOf(i: number): [number, number] {
-    const d = this.data!, size = d.step!, tz = new Date(d.to).getTimezoneOffset() * MINUTE, a = Math.floor((d.from + d.curve.t[i] - tz) / size) * size + tz;
-    return [Math.max(d.from, a), Math.min(d.end === undefined ? d.to : d.from + d.end, a + size)];
+    const d = this.data!, [a, b] = stretchAround(d.from + d.curve.t[i]!, d.step!);
+    return [Math.max(d.from, a), Math.min(d.end === undefined ? d.to : d.from + d.end, b)];
   }
   /** Its left edge and its width: in the middle of what it stands for and a hair apart from the next one, narrower at the ends of the chart. */
   private barOf(i: number, most: number): [number, number] {
-    const d = this.data!, [a, b] = d.step ? this.stretchOf(i) : [d.from + d.curve.t[i], d.from + d.curve.t[i]], p = this.x(a - d.from), full = this.x(b - d.from) - p, wide = Math.max(1.25, Math.min(most, full - (full > 7 ? 2 : full > 3 ? 1 : 0.5)));
+    const d = this.data!, [a, b] = d.step ? this.stretchOf(i) : [d.from + d.curve.t[i]!, d.from + d.curve.t[i]!], p = this.x(a - d.from), full = this.x(b - d.from) - p, wide = Math.max(1.25, Math.min(most, full - (full > 7 ? 2 : full > 3 ? 1 : 0.5)));
     return [p + (full - wide) / 2, wide];
   }
   /** The moment of the next single value; on a line a few pixels further. */
@@ -148,8 +150,10 @@ export class Plot {
     const d = this.data;
     if (!d || !d.curve.t.length) return null;
     if (!d.kind || d.kind === "line") return clamp((t ?? d.to) + by * (d.to - d.from) / Math.max(60, this.right - this.left) * 6, d.from, d.to);
-    const n = d.curve.t.length, i = t === null ? (by < 0 ? n : -1) : this.nearest(t);
-    return d.from + d.curve.t[clamp(i < 0 && t !== null ? n - 1 : i + by, 0, n - 1)];
+    const own = d.curve.t, n = own.length, i = t === null ? (by < 0 ? n : -1) : this.nearest(t);
+    /* between two of them, far from both: the one on that side */
+    if (i < 0 && t !== null) { const at = t - d.from, k = by > 0 ? own.findIndex((q) => q > at) : own.findLastIndex((q) => q < at); return k < 0 ? t : d.from + own[k]!; }
+    return d.from + own[clamp(i + by, 0, n - 1)]!;
   }
   private get left(): number { return this.axes ? 48 : 0; }
   private get right(): number { return this.box.w - (this.axes ? 10 : 0); }
@@ -166,7 +170,7 @@ export class Plot {
     this.made = key;
     const { v, hi: up = v, lo: down = v } = d.curve;
     let lo = Infinity, hi = -Infinity;
-    for (let i = 0; i < v.length; i++) { if (up[i] > hi) hi = up[i]; if (down[i] < lo) lo = down[i]; }
+    for (let i = 0; i < v.length; i++) { if (up[i]! > hi) hi = up[i]!; if (down[i]! < lo) lo = down[i]!; }
     const dom = this.look.domain;
     if (dom) { this.lo = Math.min(dom[0], lo); this.hi = Math.max(dom[1], hi); }
     else if (hi <= 0) { this.lo = 0; this.hi = 1; }
@@ -189,11 +193,11 @@ export class Plot {
   /** Yellow, orange and red where a reading is too high: the colour belongs to the height, not to the line. */
   private ink(a: number): string | CanvasGradient {
     const { heat, color } = this.look, c = (hex: string) => (a < 1 ? alpha(hex, a) : hex);
-    if (!heat || this.hi <= heat[0]) return c(color);
+    if (!heat || this.hi <= heat[0]!) return c(color);
     const g = this.sheet.ctx.createLinearGradient(0, this.bottom, 0, this.top), at = (v: number) => clamp((v - this.lo) / (this.hi - this.lo), 0, 1);
     let was = color;
     g.addColorStop(0, c(color));
-    heat.forEach((v, i) => { const p = at(v); g.addColorStop(p, c(was)); g.addColorStop(p, c(HEAT[i])); was = HEAT[i]; });
+    heat.forEach((v, i) => { const p = at(v); g.addColorStop(p, c(was)); g.addColorStop(p, c(HEAT[i]!)); was = HEAT[i]!; });
     g.addColorStop(1, c(was));
     return g;
   }
@@ -213,7 +217,7 @@ export class Plot {
     if (d.kind === "stems") {
       const { t, v } = d.curve, r = this.axes ? 3 : t.length > 24 ? 1.6 : 2, lights = this.lights();
       for (let i = 0; i < t.length; i++) {
-        const x = this.x(t[i]), y = Math.max(top + r, this.y(v[i])), lit = lights(t[i]);
+        const x = this.x(t[i]!), y = Math.max(top + r, this.y(v[i]!)), lit = lights(t[i]!);
         ctx.fillStyle = lit ? TEXT : alpha(this.look.color, 0.55);
         ctx.fillRect(x - 0.5, y, 1, bottom - y);
         ctx.fillStyle = lit ? TEXT : this.look.color;
@@ -221,17 +225,17 @@ export class Plot {
       }
     } else if (d.kind === "dots") {
       const { t, v } = d.curve, r = t.length > 200 ? 2 : 3, lights = this.lights();
-      for (let i = 0; i < t.length; i++) { const lit = lights(t[i]); ctx.fillStyle = lit ? TEXT : this.look.color; ctx.beginPath(); ctx.arc(this.x(t[i]), this.y(v[i]), lit ? r + 1 : r, 0, 7); ctx.fill(); }
+      for (let i = 0; i < t.length; i++) { const lit = lights(t[i]!); ctx.fillStyle = lit ? TEXT : this.look.color; ctx.beginPath(); ctx.arc(this.x(t[i]!), this.y(v[i]!), lit ? r + 1 : r, 0, 7); ctx.fill(); }
     } else if (d.kind === "parts") {
       for (let i = 0; i < d.curve.t.length; i++) {
         const [x, wide] = this.barOf(i, this.axes ? 40 : 26);
-        for (let k = 0, sum = 0; k < d.parts!.length; k++) { const v = d.parts![k][i]; if (!(v > 0)) continue; const y = this.y(sum + v), base = this.y(sum); sum += v; ctx.fillStyle = alpha(USES[k].color, this.axes ? 0.78 : 0.95); ctx.fillRect(x, y, wide, Math.max(0.5, base - y)); }
+        for (let k = 0, sum = 0; k < d.parts!.length; k++) { const v = d.parts![k]![i]!; if (!(v > 0)) continue; const y = this.y(sum + v), base = this.y(sum); sum += v; ctx.fillStyle = alpha(USES[k]!.color, this.axes ? 0.78 : 0.95); ctx.fillRect(x, y, wide, Math.max(0.5, base - y)); }
       }
     } else if (d.kind === "columns") {
       const { v, hi, lo } = d.curve;
       for (let i = 0; i < v.length; i++) {
-        const [x, wide] = this.barOf(i, 26), y = this.y(v[i]);
-        if (hi && lo) { ctx.fillStyle = alpha(this.look.color, 0.3); ctx.fillRect(x, this.y(hi[i]), wide, Math.max(1, this.y(lo[i]) - this.y(hi[i]))); ctx.fillStyle = this.look.color; ctx.fillRect(x, y - 1, wide, 2); }
+        const [x, wide] = this.barOf(i, 26), y = this.y(v[i]!);
+        if (hi && lo) { ctx.fillStyle = alpha(this.look.color, 0.3); ctx.fillRect(x, this.y(hi[i]!), wide, Math.max(1, this.y(lo[i]!) - this.y(hi[i]!))); ctx.fillStyle = this.look.color; ctx.fillRect(x, y - 1, wide, 2); }
         else { ctx.fillStyle = this.look.color; ctx.beginPath(); ctx.roundRect(x, y, wide, Math.max(1, bottom - y), [Math.min(3, wide / 3), Math.min(3, wide / 3), 0, 0]); ctx.fill(); }
       }
     } else {
@@ -276,11 +280,16 @@ export class Plot {
     ctx.strokeStyle = PANEL;
     ctx.stroke();
   }
-  pin(t: number): void { const v = this.valueNear(t), d = this.data; if (d) togglePin(t, (d.to - d.from) / Math.max(1, this.right - this.left) * 6, this.look.what, v === null ? "" : this.text(v)); }
+  /** What it says of a moment. Of a column that is made of parts the height says little: there it is the share of the model. */
+  told(t: number): string {
+    const parts = this.partsNear(t), v = parts ? null : this.valueNear(t);
+    return parts ? percent(parts[0]! + parts[1]! + parts[2]!, parts[0]! + parts[1]! + parts[2]! + parts[3]!) + " model" : v === null || this.data?.parts ? "" : this.text(v);
+  }
+  pin(t: number): void { const d = this.data; if (d) togglePin(t, (d.to - d.from) / Math.max(1, this.right - this.left) * 6, this.look.what, this.told(t)); }
   /** What a column was used for, each with its share and how long that was. One of which only `ms` are in the picture tells no share: its height is that of the whole. */
   private uses(i: number, ms: number): TipLine[] {
     const d = this.data!, all = wholeOf(d.step!, ms), cut = all - ms > 1000;
-    return USES.flatMap((u, k) => { const v = d.parts![k][i], long = duration(v / 100 * all / 1000); return v > 0 ? [{ color: u.color, name: u.name, ...(cut ? { value: long } : { value: v < 0.05 ? "<0.1%" : withUnit(v, "%", v < 10 ? 1 : 0), more: long }) }] : []; });
+    return USES.flatMap((u, k) => { const v = d.parts![k]![i]!, long = duration(v / 100 * all / 1000); return v > 0 ? [{ color: u.color, name: u.name, ...(cut ? { value: long } : { value: v < 0.05 ? "<0.1%" : withUnit(v, "%", v < 10 ? 1 : 0), more: long }) }] : []; });
   }
   text(v: number): string { return withUnit(v, this.look.unit ?? "", this.look.digits ?? (Math.abs(v) < 10 ? 1 : 0)); }
 
@@ -298,8 +307,8 @@ export class Plot {
     const v = this.valueNear(t), i = d.kind && d.kind !== "line" ? this.nearest(t) : -1, n = i >= 0 ? d.count?.[i] ?? 0 : 0, event = this.axes ? eventAt(t, (d.to - d.from) / Math.max(1, this.right - this.left) * 4) : "";
     if (v === null) { if (event) showTip(e.clientX, e.clientY, tipLines(when(t), [], event)); else hideTip(); return; }
     const [a, b] = i >= 0 && d.step ? this.stretchOf(i) : [0, 0];
-    const hi = !c.hi ? null : i >= 0 ? c.hi[i] : valueAt({ t: c.t, v: c.hi }, t - d.from), lo = !c.lo ? null : i >= 0 ? c.lo[i] : valueAt({ t: c.t, v: c.lo }, t - d.from), wide = hi !== null && lo !== null && this.text(hi) !== this.text(lo);
-    showTip(e.clientX, e.clientY, tipLines(b ? between(a, b) : when(i >= 0 ? d.from + c.t[i] : t), d.parts ? this.uses(i, b - a) : [{ color: heatColor(v, this.look.heat, this.look.color), name: this.look.what, value: this.text(v) }, ...(wide ? [{ name: "from – to", value: `${this.text(lo)} – ${this.text(hi)}` }] : []), ...(n ? [{ name: "requests", value: whole(n) }] : [])], event));
+    const hi = !c.hi ? null : i >= 0 ? c.hi[i]! : valueAt({ t: c.t, v: c.hi }, t - d.from), lo = !c.lo ? null : i >= 0 ? c.lo[i]! : valueAt({ t: c.t, v: c.lo }, t - d.from), wide = hi !== null && lo !== null && this.text(hi) !== this.text(lo);
+    showTip(e.clientX, e.clientY, tipLines(b ? between(a, b) : when(i >= 0 ? d.from + c.t[i]! : t), d.parts ? this.uses(i, b - a) : [{ color: heatColor(v, this.look.heat, this.look.color), name: this.look.what, value: this.text(v) }, ...(wide ? [{ name: "from – to", value: `${this.text(lo)} – ${this.text(hi)}` }] : []), ...(n ? [{ name: this.look.each ?? "requests", value: whole(n) }] : [])], event));
   }
 
   /* A click pins a moment, or takes away the pin that is there; a drag zooms: the same on every chart. */
@@ -307,11 +316,12 @@ export class Plot {
     const { host } = this, { signal } = this.gone, at = (e: PointerEvent) => clamp(e.clientX - host.getBoundingClientRect().left, this.left, this.right);
     host.addEventListener("pointermove", (e) => {
       if (!this.data) return;
+      if (this.drag && !e.buttons) { this.drag = null; this.sweep = null; this.sheet.later(); }
       this.rest = { x: at(e), t: 0, clientX: e.clientX, clientY: e.clientY };
       this.point();
     }, { signal });
     host.addEventListener("pointerleave", () => { if (!this.drag) { this.rest = null; setHover(null); hideTip(); } }, { signal });
-    host.addEventListener("pointerdown", (e) => { if (e.button || !this.data) return; const x = at(e); this.drag = { x, from: this.timeAt(x) }; if (e.pointerType === "mouse") host.setPointerCapture(e.pointerId); }, { signal });
+    host.addEventListener("pointerdown", (e) => { if (!e.isPrimary) { this.drag = null; this.sweep = null; this.sheet.later(); return; } if (e.button || e.ctrlKey || !this.data) return; const x = at(e); this.drag = { x, from: this.timeAt(x) }; if (e.pointerType === "mouse") host.setPointerCapture(e.pointerId); }, { signal });
     const done = (e: PointerEvent, keep: boolean) => {
       const { drag, sweep } = this;
       this.drag = null; this.sweep = null;

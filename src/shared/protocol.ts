@@ -54,6 +54,8 @@ export interface Live {
   type: "live"; now: number;
   phase: "generating" | "reading" | "working" | "idle"; gen: number | null; read: number | null;
   slots: SlotNow[]; slotCount: number; nCtx: number; waiting: number;
+  /** What lies in the context at this moment, how much there is room for in all, and how fast the last answer was: whatever stretch the page shows, and also while nobody looks at it. */
+  held: number; room: number; last: number | null;
   health: HealthNow; activity: string;
   /** The answer of now, or the last one of the minute before, is much slower than usual: by how much, and why. */
   slow: string;
@@ -68,12 +70,12 @@ export interface HardwareNow { type: "hardware"; reading: Reading | null; seenAt
 export interface Curve { t: Floats; v: Floats; hi?: Floats; lo?: Floats }
 export interface Facts { avg: number; hi: number; lo: number; n: number }
 export interface SpeedSide { curve: Curve; facts: (Facts & { per: number; many: number }) | null; last: { t: number; v: number; many: number } | null; /** In percent against the period before, and the speed it had. */ change: number | null; before: number | null }
-/** Segments of a line: [from, to, …] with their kind and what they belong to (index into `refs`, or -1).
+/** Segments of a line: [from, to, …] with their kind and what they belong to (index into `refs`, or -1; of a pause how long it was as a whole, in ms and below zero: it may have begun before the picture).
  * `pace` tells how fast it was generating, piece by piece: [from, to, tokens per second, …]. */
 export interface LaneData { who: Person; full: string; ids: Id[]; spans: Floats; kinds: Uint8Array<ArrayBuffer>; refs: Int32Array<ArrayBuffer>; pace: Floats; gen: number; ms: number; n: number }
 export const enum Seg { read = 0, gen = 1, hold = 2, agents = 3, summary = 4, tools = 5 }
 export interface RequestRef { t: number; task: number | null; gen: number; read: number; cached: number; tps: number; readSec: number; ctx: number; sec: number; on: boolean }
-export interface ContextData { columns: number; slots: number; sizes: Floats; owners: Uint8Array<ArrayBuffer>; people: Person[]; limit: number; most: number }
+export interface ContextData { columns: number; slots: number; sizes: Floats; owners: Uint8Array<ArrayBuffer>; people: Person[]; limit: number; /** Column by column, where it was another one. */ limits?: Floats | undefined; most: number }
 export interface Kpis {
   context: { used: number; nCtx: number; left: number | null; peak: number; agents: boolean; now: { who: Person; size: number }[] };
   cache: { cached: number; prompt: number; lostTok: number; lostSec: number; lostN: number; why: string; by: Record<string, number> };
@@ -108,7 +110,7 @@ export interface Frame {
   view: string;
   gen: SpeedSide; read: SpeedSide;
   lanes: LaneData[]; refs: RequestRef[]; context: ContextData | null; waiting: Floats;
-  busy: number; people: number;
+  busy: number;
   /** Seconds of this period in which the server is known to have been on. */
   known: number;
   kpis: Kpis; map: MapPoint; big: BigChart | null;
@@ -144,10 +146,10 @@ export interface SlotRow { id: number; state: SlotState; who: Person | null; hol
 export interface Counters { read: number; readSec: number; cached: number; gen: number; genSec: number; decodes: number; busy: number; most: number; waiting: number; paused: number }
 export type Table =
   | { name: "tasks"; tasks: TaskRow[]; short: TaskRow | null }
-  | { name: "requests"; rows: RequestRow[]; count: number; all: number; people: number; only: Person | null; draft: boolean }
+  | { name: "requests"; rows: RequestRow[]; /** There are more than these. */ cut: boolean; count: number; all: number; people: number; only: Person | null; draft: boolean }
   | { name: "days"; days: DayRow[] } | { name: "settings"; rows: SettingRow[] } | { name: "events"; events: EventRow[]; fresh: number; worst: string }
   | { name: "advice"; list: AdviceRow[] } | { name: "activity"; activity: Activity } | { name: "server"; info: ServerInfo }
-  | { name: "slots"; slots: SlotRow[]; counters: Counters | null };
+  | { name: "slots"; slots: SlotRow[]; /** The server was started without --slots. */ off: boolean; counters: Counters | null };
 export interface LogLine { id: number; t: number | null; at: number | null; level: string; text: string; times: number; mark: boolean; early: boolean }
 export interface RequestDetail { slow: string; items: [label: string, text: string, wide: boolean][]; from: number; to: number; curve: Curve | null }
 export interface TaskDetail { items: [label: string, text: string, hint: string][]; jumps: { t: number; d: number }[]; from: number; to: number; parts: { kind: number; from: number; to: number; ctx0: number; ctx1: number; t: number; n: number; tps: number }[]; breaks: number; breakSec: number; sums: Record<string, number> }

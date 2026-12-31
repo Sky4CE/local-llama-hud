@@ -30,7 +30,7 @@ export class Table {
     const move = <A extends Float64Array<ArrayBuffer> | Float32Array<ArrayBuffer>>(old: A, make: (n: number) => A): A => {
       if (keep) { old.copyWithin(0, this.head, this.end); return old; }
       const bigger = make(size);
-      bigger.set(old.subarray(this.head, this.end) as never);
+      bigger.set(old.subarray(this.head, this.end));
       return bigger;
     };
     this.t = move(this.t, (k) => new Float64Array(k));
@@ -47,6 +47,8 @@ export class Table {
   /** Takes over the rows of another one of the same width. */
   adopt(from: Table): void { this.t = from.t; this.cols = from.cols; this.head = from.head; this.end = from.end; this.thinned = -Infinity; }
   drop(before: number): void { this.head = this.at(before); }
+  /** The clock was set back: what lies after that moment has not happened yet. */
+  turnBack(to: number): void { this.end = this.at(to); this.thinned = Math.min(this.thinned, to); }
   clear(): void { this.head = this.end = 0; this.thinned = -Infinity; }
 
   /** Several readings a second are kept only for a while, then one row a second. `pick` gets the rows

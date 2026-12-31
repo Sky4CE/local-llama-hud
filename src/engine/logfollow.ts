@@ -5,7 +5,11 @@ import type { Entry, Line, LogRequest, LogRun, LogSlot, Trouble } from "./types.
 const SLOT_LINE = /^slot [^:]+: id (\d+) \| task (-?\d+) \| (.*)$/;
 /** With these the server gives up what the slot held, whatever the line about its end says. */
 const LOST = /context size has been exceeded|compute error|invalid input batch/i;
-const FULL_ERROR = /exceeds the available context size|larger than the max context size/;
+/** Where a slot keeps at least so much of its text for the next request, the server neither saves that text nor looks for a better one in RAM. */
+export const HALF = 0.5;
+/** Nobody but the owner of a text goes on from almost all of it: only a little at its end may be other words. */
+const WHOLE = 0.97;
+export const FULL_ERROR = /exceeds the available context size|larger than the max context size/;
 export const SERIOUS = /CUDA error|out of memory|compute error|decode\(\) failed|invalid input batch|context size has been exceeded|failed to (load|allocate|initialize)|exiting due to/i;
 /** what the server writes as an error while it makes room in a full context */
 export const MAKES_ROOM = /failed to (prepare attention|restore|find|save)|error loading state/;
@@ -27,15 +31,20 @@ export function follow(run: LogRun, x: Line, queue: Entry[]): boolean {
     else if ((m = /^selected slot by LRU, n_tokens = (\d+)/.exec(say))) {
       slot.pick = { sim: 0, keep: 0 };
       if (m[1] === "0") empty(run, line[1]!, x.at); else if (slot.left) run.keeps = true;            /* its text had to go, or it is still there */
-    } else if (/^selected slot by/.test(say)) slot.pick = { sim: 0, keep: 0 };
-    else if (/^clearing prompt with/.test(say)) empty(run, line[1]!, x.at);                          /* only older servers tell it, or with -lv 4 */
+    } else if (say.startsWith("selected slot by")) slot.pick = { sim: 0, keep: 0 };
+    else if (say.startsWith("clearing prompt with")) empty(run, line[1]!, x.at);                          /* only older servers tell it, or with -lv 4 */
     return false;
   }
-  if (/^processing task/.test(say)) {
+  if (say.startsWith("processing task")) {
     run.open[id] = { task: id, slot: Number(line[1]), at: x.at, pick: slot.pick, had: slot.ctx, after: slot.task,
       /* whose text the slots had then; an idle one has lost its text where the server moves them to RAM */
       held: Object.entries(run.slots).filter(([, q]) => q === slot || (!q.busy && !(q.left && run.unified && !run.keeps && run.args?.["cache-ram"] !== "0"))).map(([k, q]) => [Number(k), q.task]), holds: [], again: 0, marks: { gen: [], read: [] }, share: null };
     run.first ??= id;
+    if (slot.task !== null && slot.pick && slot.pick.keep >= HALF) {
+      run.lost.add(slot.task);
+      if (slot.pick.keep >= WHOLE) run.went.set(slot.task, { at: x.at, by: id });
+      for (const list of [run.lost, run.went]) if (list.size > 4000) list.delete(list.keys().next().value!);
+    }
     slot.pick = null;
     slot.busy = true;
     slot.left = false;
@@ -53,14 +62,18 @@ export function follow(run: LogRun, x: Line, queue: Entry[]): boolean {
     r.again += Number(m[1]);
     const last = r.holds[r.holds.length - 1];
     if (!last || last.to !== undefined) r.holds.push({ from: x.at });
-  } else if (/resuming the request/.test(say)) { const last = r.holds[r.holds.length - 1]; if (last) last.to = x.at; }
+  } else if ((m = /^copying the first (\d+) tokens of the prompt from slot/.exec(say))) r.given = Number(m[1]);
+  else if (/resuming the request/.test(say)) { const last = r.holds[r.holds.length - 1]; if (last) last.to = x.at; }
   else if ((m = /^stop processing: n_tokens = (\d+), truncated = (\d)/.exec(say))) {
     delete run.open[id];
     slot.ctx = r.ctx = Number(m[1]);
-    slot.task = id;
+    /* one that was refused has not touched the text in its slot */
+    const refused = !!r.error && FULL_ERROR.test(r.error);
+    slot.task = refused ? r.after : id;
+    if (refused && r.after !== null) { run.went.delete(r.after); run.lost.delete(r.after); }
     slot.busy = false;
     slot.done = r.done = x.at;
-    if (r.error && LOST.test(r.error)) note(run.gone, slot, x.at);
+    if (r.error && LOST.test(r.error)) empty(run, line[1]!, x.at);
     r.others = Object.values(run.open).map((o) => o.at);
     queue.push({ run, r, at: x.at, pos: x.pos });
     return true;
@@ -92,10 +105,19 @@ function followServer(run: LogRun, x: Line, queue: Entry[]): void {
     const r = run.open[m[1]!];
     if (r) r.error = m[2]!;
     trouble(run, x, queue, FULL_ERROR.test(m[2]!) ? "full" : "error", m[2]!, r);
-  } else if ((m = /purging slot (\d+) with/.exec(s))) empty(run, m[1]!, x.at!);
-  else if ((m = /initializing, n_slots = (\d+), n_ctx_slot = (\d+)/.exec(s))) { run.nSlots = Number(m[1]); run.nCtx = Number(m[2]); run.unified = /kv_unified = 'true'/.test(s); }
+  } else if ((m = /purging slot (\d+) with/.exec(s))) {
+    /* the server needs the room at once: this text does not go to RAM */
+    const task = run.slots[m[1]!]?.task ?? null;
+    if (task !== null) run.lost.add(task);
+    empty(run, m[1]!, x.at!);
+  } else if ((m = /initializing, n_slots = (\d+), n_ctx_slot = (\d+)/.exec(s))) { run.nSlots = Number(m[1]); run.nCtx = Number(m[2]); run.unified = /kv_unified = 'true'/.test(s); }
   else if ((m = /loading model '(.*)'/.exec(s))) run.model = m[1]!.split(/[\\/]/).pop()!;
-  else if (/cleaning up before exit/.test(s)) run.clean = true;
+  else if (/entering sleeping state/.test(s)) {
+    /* the model is unloaded, and all texts go with it: those in the slots and those in RAM */
+    for (const q of Object.values(run.slots)) if (q.task !== null) run.lost.add(q.task);
+    for (const task of run.idle.keys()) run.lost.add(task);
+    for (const id in run.slots) empty(run, id, x.at!);
+  } else if (/cleaning up before exit/.test(s)) run.clean = true;
   else if (/unauthorized: Invalid API Key/.test(s)) trouble(run, x, queue, "key", "");
   else if ((m = /got exception: (.*)$/.exec(s))) {
     const text = /"message":"((?:[^"\\]|\\.)*)"/.exec(m[1]!)?.[1];

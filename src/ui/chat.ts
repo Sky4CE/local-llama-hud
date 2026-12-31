@@ -41,12 +41,12 @@ async function stream(messages: unknown[], signal: AbortSignal, a: Answer, name:
   let first = 0, n = 0;
   try {
     const res = await fetch(params.server + "/v1/chat/completions", {
-      method: "POST", signal, headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(params.key ? { "X-Api-Key": params.key } : {}) },
-      body: JSON.stringify({ model: "default", messages, stream: true, stream_options: { include_usage: true }, ...(wish.temperature ? { temperature: Number(wish.temperature.replace(",", ".")) } : {}), ...(Number(wish.most) > 0 ? { max_tokens: Number(wish.most) } : {}) }),
+      method: "POST", signal, redirect: "error", headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(params.key ? { "X-Api-Key": params.key } : {}) },
+      body: JSON.stringify({ model: "default", messages, stream: true, stream_options: { include_usage: true }, ...(wish.temperature.trim() ? { temperature: Number(wish.temperature.replace(",", ".")) } : {}), ...(Number(wish.most) > 0 ? { max_tokens: Number(wish.most) } : {}) }),
     });
     if (!res.ok || !res.body) { setText(a.foot.firstElementChild!, `Error ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`); a.foot.classList.add("bad"); return false; }
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    const seen: { usage?: { prompt_tokens?: number; completion_tokens?: number } | null; timings?: { predicted_per_second?: number } | null } = {};
+    const seen: { usage?: { prompt_tokens?: number; completion_tokens?: number } | null | undefined; timings?: { predicted_per_second?: number } | null | undefined } = {};
     let rest = "", told = 0;
     for (;;) {
       const { done, value } = await reader.read();
@@ -56,8 +56,10 @@ async function stream(messages: unknown[], signal: AbortSignal, a: Answer, name:
       for (const l of lines) {
         const text = l.startsWith("data:") ? l.slice(5).trim() : "";
         if (!text || text === "[DONE]") continue;
-        let m: typeof seen & { choices?: { delta?: { content?: string; reasoning_content?: string } }[] };
+        let m: typeof seen & { error?: { message?: string }; choices?: { delta?: { content?: string; reasoning_content?: string } }[] };
         try { m = JSON.parse(text); } catch { continue; }
+        /* it gives up in the middle of the answer, and says so there */
+        if (m.error) throw new Error(m.error.message ?? "the server has given up");
         seen.usage = m.usage ?? seen.usage;
         seen.timings = m.timings ?? seen.timings;
         const d = m.choices?.[0]?.delta;
@@ -72,7 +74,9 @@ async function stream(messages: unknown[], signal: AbortSignal, a: Answer, name:
     setText(a.foot.firstElementChild!, `${name}${usage?.prompt_tokens ? whole(usage.prompt_tokens) + " in, " : ""}${whole(out)} out, first word after ${digits(first, 1)}s, ${fmtRate(timings?.predicted_per_second ?? out / Math.max(0.001, took() - first))} tok/s`);
     return true;
   } catch (e) {
-    setText(a.foot.firstElementChild!, (e as Error).name === "AbortError" ? "Stopped" : "Error: " + (e as Error).message);
+    const stopped = (e as Error).name === "AbortError";
+    a.foot.classList.toggle("bad", !stopped);
+    setText(a.foot.firstElementChild!, stopped ? "Stopped" : "Error: " + (e as Error).message);
     return !!a.text;
   } finally { a.draw(); }
 }
@@ -83,19 +87,27 @@ async function ask(): Promise<void> {
   grow();
   show(log, true);
   history.push({ role: "user", content: text });
-  while (history.length > 40) history.shift();
+  /* pairs of question and answer, for some models take nothing else; and not one with every question, for each time all of it would have to be read again */
+  if (history.length > 40) history.splice(0, 20);
   const many = Math.max(1, Math.min(8, wish.many)), answers = Array.from({ length: many }, () => new Answer());
   log.append(h("div", { class: "msg user" }, text), ...answers.map((a) => a.node));
   for (const a of answers) a.foot.append(h("button", { class: "plain", title: "Copy the answer", "aria-label": "Copy the answer", onclick: () => void copy(a.text) }, icon("copy", 12)));
   log.scrollTop = 1e9;
   busy = new AbortController();
   show(send, false); show(stop, true);
-  const messages = [...(wish.system.trim() ? [{ role: "system", content: wish.system.trim() }] : []), ...history], { signal } = busy, ok = await Promise.all(answers.map((a, i) => stream(messages, signal, a, many > 1 ? `#${i + 1}: ` : "")));
-  const best = answers.find((a, i) => ok[i] && a.text);
-  if (best) history.push({ role: "assistant", content: best.text }); else history.pop();
-  busy = null;
-  show(send, true); show(stop, false);
+  /* also after a click on the button, which is hidden now: what is typed next belongs into the box */
   input.focus({ preventScroll: true });
+  try {
+    const messages = [...(wish.system.trim() ? [{ role: "system", content: wish.system.trim() }] : []), ...history], { signal } = busy, ok = await Promise.all(answers.map((a, i) => stream(messages, signal, a, many > 1 ? `#${i + 1}: ` : "")));
+    const best = answers.find((a, i) => ok[i] && a.text);
+    if (best) history.push({ role: "assistant", content: best.text }); else history.pop();
+  } finally {
+    /* whoever has gone on to something else meanwhile keeps the keyboard */
+    const here = document.activeElement === input || document.activeElement === stop;
+    busy = null;
+    show(send, true); show(stop, false);
+    if (here) input.focus({ preventScroll: true });
+  }
 }
 function grow(): void { input.style.height = "auto"; input.style.height = Math.min(180, input.scrollHeight) + "px"; }
 input.addEventListener("input", grow);

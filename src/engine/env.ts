@@ -35,6 +35,8 @@ export function keep(key: string, value: unknown): void {
   env.send({ type: "save", key, value: text });
 }
 export const hasMonitor = (): boolean => env.params.monitor !== null;
+/** A browser takes X-Api-Key along to wherever it is sent on to: with a key it goes nowhere else. */
+export const redirect = (): RequestRedirect => (env.params.key ? "error" : "follow");
 /** Asked for less often in a tab that nobody looks at. */
 export const pollEvery = (): number => (env.hidden ? Math.max(1000, env.params.poll) : env.params.poll);
 

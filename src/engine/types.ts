@@ -51,7 +51,7 @@ export interface Line { id: number; at: number | null; level: string; text: stri
 export interface Hold { from: number; to?: number }
 /** A request as the log tells it, moments in ms since the start of the server. */
 export interface LogRequest {
-  task: number; slot: number; at: number; pick: { sim: number; keep: number } | null; had: number; after: number | null; held: [number, number | null][];
+  task: number; slot: number; at: number; pick: { sim: number; keep: number } | null; /** So much of its prompt was taken over from another request that was at work. */ given?: number; had: number; after: number | null; held: [number, number | null][];
   holds: Hold[]; again: number; marks: { gen: number[]; read: number[] }; share: [number, number] | null;
   readMs?: number; read?: number; genMs?: number; gen?: number; acc?: number; drafted?: number; said?: { at: number; gen: number; tps: number };
   ctx?: number; done?: number; others?: number[]; error?: string;
@@ -61,7 +61,11 @@ export interface Sums { gen: number; genSec: number; read: number; readSec: numb
 /** One start of the server, as its log tells it. */
 export interface LogRun {
   id: string; pos: number; lastAt: number; tail: Line[]; ready?: boolean;
-  from: number; to: number; guess: number | null; start: number | null; counted: number | null; after: number;
+  /** The last line that was read and where it begins: the next look asks for it once more, for in the log of another start another one stands there. */
+  end?: { raw: string; from: number };
+  from: number; to: number; guess: number | null; start: number | null; counted: number | null;
+  /** Stretches of time in which was counted without the log. */
+  plain: [from: number, to: number][];
   slots: Record<string, LogSlot>; open: Record<string, LogRequest>; detailed: boolean; clean: boolean;
   nSlots: number | null; nCtx: number | null; unified?: boolean; model: string; args: Options | null; sums: Sums;
   /** Texts that had to leave the context: request -> how long after its end, in ms. Told that way and not as a time,
@@ -70,6 +74,10 @@ export interface LogRun {
   /** The same for slots that had nothing to do when another request began. With one context for all of them the server
    * moves their texts out of it then, unless `keeps`: one of them was found with its text later. */
   idle: Map<number, number>; keeps?: boolean;
+  /** Texts that another request has written over in their slot. The server saves one in RAM only if it would lose more than half of it. */
+  lost: Set<number>;
+  /** Texts with which another request has gone on, and when: whose they are, he is at work again. */
+  went: Map<number, { at: number; by: number }>;
   /** The first request of which the log told the beginning: of a very long log only the end is read. */
   first?: number;
 }

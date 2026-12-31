@@ -2,6 +2,7 @@
  * one text per server; with several tabs open only one of them counts. */
 import { dayKey, hourKey } from "../shared/format.ts";
 import { bump, env, keep, KEYS, recall } from "./env.ts";
+import { isPrivate } from "./options.ts";
 import type { DayTotals, SettingsRow, Stats, Task } from "./types.ts";
 
 const DAYS = 90, HOURS = 24 * 8, SETTINGS = 30, TASKS = 160;
@@ -13,9 +14,12 @@ let changed = false;
 
 export function loadStats(): void {
   const d = recall<Partial<Stats>>(KEYS.stats());
+  changed = false;
   if (!d?.days || !Array.isArray(d.runs)) return;
   const keys = Object.keys(d.days).sort(), sum = (k: "n" | "gen" | "read" | "cached") => keys.reduce((a, q) => a + (d.days![q]![k] || 0), 0);
-  stats = Object.assign(blank(), d, d.all ? {} : { all: { since: keys[0] ?? dayKey(Date.now()), n: sum("n"), gen: sum("gen"), read: sum("read"), cached: sum("cached") } }) as Stats;
+  stats = Object.assign<Stats, Partial<Stats>, Partial<Stats>>(blank(), d, d.all ? {} : { all: { since: keys[0] ?? dayKey(Date.now()), n: sum("n"), gen: sum("gen"), read: sum("read"), cached: sum("cached") } });
+  /* a key that was written as --api_key was once taken for a setting like any other */
+  for (const r of stats.runs) for (const k in r.cfg.args) if (isPrivate(k)) delete r.cfg.args[k];
   bump("stats");
   bump("tasks");
 }
@@ -30,9 +34,9 @@ export function takeNames(): void {
 }
 /** `always` = also from a tab that does not count: the user has changed something there. */
 export function flushStats(always = false): void {
-  if (!changed || batch.on) return;
+  /* what a tab knows that does not count for a moment, as in a pause, is written down when it does again */
+  if (!changed || batch.on || (!env.writer && !always)) return;
   changed = false;
-  if (!env.writer && !always) return;
   const days = Object.keys(stats.days).sort();
   while (days.length > DAYS) delete stats.days[days.shift()!];
   while (stats.runs.length > SETTINGS) stats.runs.shift();

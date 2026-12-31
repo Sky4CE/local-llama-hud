@@ -45,6 +45,10 @@ describe("what the server tells", () => {
     expect(o).toMatchObject({ "ctx-size": "131072", parallel: "4", "kv-unified": "on", "cache-ram": "8192", "hf-repo": "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS" });
     expect(JSON.stringify(o)).not.toMatch(/change-me|log/);
   });
+  it.each(["--api-key s3cr3t", "--api_key s3cr3t", "--api-key -s3cr3t", '--api-key "-s3 cr3t"', "--hf_token s3cr3t", "-hft s3cr3t"])("keeps a key to itself, however it is written: %s", (way) => {
+    expect(readOptions(`llama-server -c 1000 ${way} --metrics --flash_attn on -np 4`)).toEqual({ "ctx-size": "1000", "flash-attn": "on", parallel: "4" });
+  });
+  it("has an example that Windows can read: every line ends as it does there", () => { expect(readFileSync(new URL("../examples/start-server.bat", import.meta.url), "utf8").split("\n").slice(0, -1).filter((line) => !line.endsWith("\r"))).toEqual([]); });
 });
 describe("readings in columns", () => {
   const t = new Table(1, 8);

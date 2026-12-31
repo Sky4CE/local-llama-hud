@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { log } from "../src/engine/logfile.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { env } from "../src/engine/env.ts";
+import { blankRun, log } from "../src/engine/logfile.ts";
 import { setRows } from "../src/engine/rows.ts";
-import { spanFacts } from "../src/engine/tables.ts";
+import { requestDetail, spanFacts } from "../src/engine/tables.ts";
 import type { Row } from "../src/engine/types.ts";
 import { buildFrame, tilesOf } from "../src/engine/view.ts";
 import { Seg, type View } from "../src/shared/protocol.ts";
@@ -15,7 +16,7 @@ describe("what several requests come to", () => {
   const large = request({ t: NOW - 60_000, cached: 99_000, read: 1000, readSec: 1, gen: 200, tps: 100, ctx: 100_200 }), little = request({ t: NOW - 57_000, cached: 0, read: 1000, readSec: 0.5, gen: 50, tps: 100, ctx: 1050 });
   beforeEach(() => { log.runs.length = 0; log.run = null; setRows([large, little]); });
 
-  it("weighs a share by its tokens", () => { const t = tilesOf([large, little]); expect(t.cache).toBeCloseTo(98.02, 1); expect(t.tokens).toBe(200 + 100_000 + 50 + 1000); expect(t.context).toBe(100_200); });
+  it("weighs a share by its tokens", () => { const t = tilesOf([large, little]); expect(t["cache"]).toBeCloseTo(98.02, 1); expect(t["tokens"]).toBe(200 + 100_000 + 50 + 1000); expect(t["context"]).toBe(100_200); });
   it("says the same in the tile and in the large chart", () => {
     const f = buildFrame(view("cache"), NOW), k = f.kpis.cache;
     expect(f.big!.facts!.avg).toBeCloseTo(k.cached / k.prompt * 100, 3);
@@ -37,11 +38,11 @@ describe("what several requests come to", () => {
     const s = spanFacts({ from: NOW - 300_000, to: NOW + 3_600_000 })!;
     expect(s.to).toBeLessThanOrEqual(Date.now());
     expect(s.rows.length).toBe(2);
-    expect(s.tiles.time).toBeCloseTo(3 + 1, 1);
+    expect(s.tiles["time"]).toBeCloseTo(3 + 1, 1);
   });
   it("ends a pause with a small request too", () => {
     /* 60 s, a title of 0.5 s, 70 s: two pauses, not one of more than two minutes */
-    setRows([request({ t: NOW - 200_000, gen: 100, tps: 100, readSec: 0 }), request({ t: NOW - 139_500, gen: 50, tps: 100, readSec: 0, side: true, conv: undefined }), request({ t: NOW - 68_500, gen: 100, tps: 100, readSec: 0 })]);
+    setRows([request({ t: NOW - 200_000, gen: 100, tps: 100, readSec: 0 }), request({ t: NOW - 139_500, gen: 50, tps: 100, readSec: 0, side: true, conv: null }), request({ t: NOW - 68_500, gen: 100, tps: 100, readSec: 0 })]);
     const { time } = buildFrame(view(null), NOW).kpis;
     expect(time.gen).toBeCloseTo(2.5, 3);
     expect(time.tools).toBeCloseTo(60 + 70, 3);
@@ -89,6 +90,55 @@ describe("what several requests come to", () => {
   it("counts a pause that began before the period from its first moment", () => {
     setRows([request({ t: NOW - 330_000, gen: 100, tps: 100, readSec: 0 }), request({ t: NOW - 279_000, gen: 100, tps: 100, readSec: 0 })]);
     expect(buildFrame(view(null), NOW).kpis.time.tools).toBeCloseTo(20, 3);
+  });
+  it("shows a request of 25 minutes in every part of it, also in one that was over long before it ended", () => {
+    const MIN = 60_000, end = NOW - 5 * MIN, run = Object.assign(blankRun("a"), { unified: true, nCtx: 131_072, start: NOW - 200 * MIN, lastAt: 200 * MIN });
+    log.runs.push(run); log.run = run;
+    /* a computer without a large graphics card: a prompt of 90,000 tokens takes 20 minutes, the answer five */
+    setRows([request({ t: end, gen: 2400, tps: 8, read: 90_000, readSec: 1200, cached: 0, ctx: 92_399, nCtx: 131_072, task: 5, log: "a", conv: end })]);
+    for (const [a, b] of [[8, 12], [1, 6], [0, 3]] as const) {
+      const from = end - 25 * MIN + a * MIN, f = buildFrame({ ...view(null), range: { from, to: from + (b - a) * MIN } }, NOW);
+      expect(f.busy).toBeCloseTo((b - a) * 60, 0);
+      expect(f.lanes.map((l) => [l.who.name, ...l.kinds])).toEqual([["Main", Seg.read]]);
+    }
+  });
+  it("does not call it slower that one writes alone where three had written side by side before", () => {
+    /* the machine is as fast as ever: 150 alone, 90 each where three share it */
+    const MIN = 60_000, one = (end: number, slot: number, tps: number, par?: number) => request({ t: end, gen: tps * 60, tps, read: 1000, readSec: 0.2, slot, conv: slot + 1, ...(par ? { par } : {}) }), five = Array.from({ length: 15 }, (_, i) => i * 3.5 * MIN);
+    const now = five.map((t) => one(NOW - 58 * MIN + t, 0, 150)), before = five.flatMap((t) => [0, 1, 2].map((s) => one(NOW - 118 * MIN + t + s, s, 90, 3))), hour = (at = NOW) => buildFrame({ ...view(null), period: 3600 }, at).gen;
+    setRows([...before, ...now]);
+    expect(hour().facts!.many).toBeCloseTo(1, 2);
+    expect(hour().change).toBe(null);
+    /* but if it was alone before as well, and faster. It is worked out anew every 20 seconds */
+    setRows([...five.map((t) => one(NOW - 118 * MIN + t, 0, 200)), ...now]);
+    expect(hour(NOW + 21_000).change).toBeCloseTo(-25, 1);
+  });
+  it("makes a picture out of 130,000 requests in sixty days: 215 in half an hour is what three agents did on one evening", () => {
+    const n = 130_000;
+    setRows(Array.from({ length: n }, (_, i) => request({ t: NOW - (n - i) * (59 * 86_400_000 / n), gen: 300, readSec: 0.1, draft: 60, acc: 180, steps: 120, pos: [90, 60, 30], task: i })));
+    const { requests, draft } = buildFrame({ ...view(null), period: 60 * 86_400 }, NOW).kpis;
+    expect([requests, ...draft.kept.map(Math.round)]).toEqual([n, 75, 50, 25]);
+  });
+});
+
+describe("one figure in three places", () => {
+  const watts = (wh: number) => ({ load: 99, power: 350, temp: 70, vram: 20, shared: 0, clock: 2000, wh });
+  /* a prompt of 100,000 tokens is read for a minute, then the client gives up: no answer. Then a chat answers with 3,000 tokens, and a small request gives it a name */
+  const stopped = request({ t: NOW - 120_000, gen: 0, tps: 1, read: 100_000, readSec: 60, cached: 0, ctx: 100_000, task: 1, stopped: "client", hw: watts(5.8333) });
+  const chat = request({ t: NOW - 60_000, gen: 3000, tps: 105, read: 2000, readSec: 1.4, ctx: 40_000, cached: 35_000, task: 2, hw: watts(2.9167) }), title = request({ t: NOW - 55_000, gen: 12, read: 3000, readSec: 0.4, cached: 0, ctx: 3012, task: 3, side: true, conv: null, hw: null });
+  beforeEach(() => { env.params.monitor = "http://x"; log.runs.length = 0; log.run = null; });
+  afterEach(() => { env.params.monitor = null; });
+
+  it.each(["energy", "cache"] as const)("%s: in the tile, in its large chart and where the stretch is pointed at", (id) => {
+    setRows([stopped, chat, title].map((x) => ({ ...x })));
+    const { kpis: k, big } = buildFrame(view(id), NOW), tile = id === "energy" ? k.energy.per1k! : k.cache.cached / k.cache.prompt * 100;
+    expect(big!.facts!.avg).toBeCloseTo(tile, 1);
+    expect(spanFacts({ from: NOW - 300_000, to: NOW })!.tiles[id]).toBeCloseTo(tile, 1);
+  });
+  it("tells no energy per 1,000 tokens where not one token was written", () => {
+    setRows([{ ...stopped }]);
+    expect(buildFrame(view(null), NOW).kpis.energy).toMatchObject({ per1k: null, wh: 5.8333 });
+    expect(requestDetail(stopped.t)!.items.find(([label]) => label === "Energy")![1]).toBe("5.83 Wh");
   });
 });
 

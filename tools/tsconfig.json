@@ -1,0 +1,6 @@
+{
+  /* node runs these files as they are, so only types may stand in them that can be left out */
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "module": "NodeNext", "moduleResolution": "NodeNext", "lib": ["ES2024"], "types": ["node"], "erasableSyntaxOnly": true, "tsBuildInfoFile": "../node_modules/.cache/tsc/tools.tsbuildinfo" },
+  "include": ["."]
+}

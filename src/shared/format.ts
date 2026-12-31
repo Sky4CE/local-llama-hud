@@ -1,5 +1,5 @@
 /* Numbers and moments as text. One place, so the same figure looks the same everywhere. */
-import { DAY, MINUTE } from "./base.ts";
+import { DAY, HOUR, MINUTE } from "./base.ts";
 
 const formatters: Intl.NumberFormat[] = [];
 /** 12,345.6 with at most that many decimals. A formatter is slow to make, so each is made once. */
@@ -34,7 +34,17 @@ export const weekday = (ms: number): string => WEEKDAYS[new Date(ms).getDay()]!;
 /** 2026-12-30 in local time: the key of a day in the totals. */
 export const dayKey = (ms: number): string => { const d = new Date(ms); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
 export const hourKey = (ms: number): string => dayKey(ms) + "T" + pad(new Date(ms).getHours());
-export const keyToTime = (key: string): number => { const [y, m, d] = key.split("-").map(Number); return new Date(y!, m! - 1, d!).getTime(); };
+export const keyToTime = (key: string): number => { const [y, m, d] = key.split("-").map(Number); return new Date(y!, m! - 1, d).getTime(); };
+/** Noon of the day that was so many days before: twice a year a day has 23 or 25 hours. */
+export const daysAgo = (n: number, now = Date.now()): number => { const d = new Date(now); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - n, 12).getTime(); };
+/** The stretch of so many ms that a moment lies in, by the clock on the wall: a day begins at midnight, six hours begin at 0, 6, 12 or 18, also before a change of the clocks. */
+export function stretchAround(t: number, size: number): [from: number, to: number] {
+  const zone = new Date(t).getTimezoneOffset() * MINUTE, k = Math.floor((t - zone) / size);
+  /* the minutes of an hour stay what they are */
+  if (size <= HOUR) return [k * size + zone, (k + 1) * size + zone];
+  const cut = (n: number): number => { const d = new Date(n * size); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours()).getTime(); };
+  return [cut(k), cut(k + 1)];
+}
 /** With the date, unless it is today: "24 Dec 13:05". */
 export const when = (ms: number, seconds = true, now = Date.now()): string => (dayKey(ms) === dayKey(now) ? clock(ms, seconds) : day(ms) + " " + clock(ms, false));
 /** From one moment to another: "13:05:10 – 13:06:02", "24 Dec 13:05 – 14:00". With both days if it ends on another one. */
@@ -43,7 +53,7 @@ export const fromTo = (a: number, b: number, seconds = true, now = Date.now()): 
 export function between(a: number, b: number): string {
   const fine = b - a < 5 * MINUTE && (a % MINUTE !== 0 || b % MINUTE !== 0);
   if (b - a > DAY / 2 && clock(a, false) === "00:00" && clock(b, false) === "00:00") return b - a < DAY * 1.5 ? weekday(a) + " " + day(a) : day(a) + " – " + day(b - 1);
-  return `${dayKey(a) === dayKey(Date.now()) ? "" : day(a) + " "}${clock(a, fine)} – ${b - a > DAY ? when(b, fine) : clock(b, fine)}`;
+  return `${dayKey(a) === dayKey(Date.now()) ? "" : day(a) + " "}${clock(a, fine)} – ${b - a > DAY ? day(b) + " " : ""}${clock(b, fine)}`;
 }
 export function age(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));

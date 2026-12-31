@@ -20,15 +20,17 @@ export function detailPlot(d: RequestDetail, host: HTMLElement): Plot | null {
   if (v.length > 2) host.append(h("span", { class: "plot-range" }, `${fmtRate(Math.min(...v))} to ${fmtRate(Math.max(...v))} tok/s`));
   return p;
 }
-export async function inspect(t: number, x: number, y: number): Promise<void> {
+export async function inspect(t: number, at: HTMLElement | { x: number; y: number }): Promise<void> {
   const d = await ask<RequestDetail>({ about: "request", t });
   if (!d) return;
   let plot: Plot | null = null;
-  const host = h("div", { class: "inspect-plot" }), who = d.items.find(([k]) => k === "Sent by")?.[1] ?? "Main", p = pop({ x, y }, "inspect", "Request", [
+  const host = h("div", { class: "inspect-plot" }), who = d.items.find(([k]) => k === "Sent by")?.[1] ?? "Main", p = pop(at, "inspect", "Request", [
     h("header", null, h("h3", null, who), h("span", { class: "sub" }, `${when(d.from)}, ${duration((d.to - d.from) / 1000)}`), h("button", { class: "plain", "aria-label": "Close", onclick: () => p.close() }, icon("close", 14))),
     d.slow && h("p", { class: "note warn" }, d.slow), host, detailItems(d, ["Started", "Sent by"]),
     h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => { const pad = Math.max(500, (d.to - d.from) * 0.15); setRange(d.from - pad, d.to + pad); p.close(); } }, "Zoom to it"), h("button", { class: "ghost", onclick: () => { addPin(d.to, "Request", duration((d.to - d.from) / 1000)); p.close(); } }, "Pin its end")),
   ], () => { plot?.remove(); pointAt(null); });
+  /* it was open there already, and is closed now */
+  if (!p.box.isConnected) return;
   plot = detailPlot(d, host);
   if (!plot) host.remove();
   pointAt({ t });

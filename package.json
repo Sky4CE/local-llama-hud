@@ -22,16 +22,24 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
-    "check": "tsc --noEmit -p .",
-    "test": "vitest run test",
-    "demo": "node tools/stand-in.mjs"
+    "build": "node tools/build.ts",
+    "check": "tsc -b",
+    "lint": "oxlint",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "demo": "node tools/stand-in.ts",
+    "look": "node tools/look.ts"
   },
   "engines": {
-    "node": ">=22.12"
+    "node": "^22.18.0 || ^24.0.0 || >=26.0.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "oxlint": "^1.100.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

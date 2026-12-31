@@ -12,7 +12,8 @@ export function help(): void {
   if (old) { old.close(); return; }
   const box = h("dialog", { class: "ask help", "aria-label": "Keys and hints" }, h("header", null, h("h3", null, "Keys and hints"), h("button", { class: "plain", "aria-label": "Close", onclick: () => box.close() }, icon("close"))),
     h("div", { class: "help-lists" }, LIST.map(([title, rows]) => h("section", null, h("h4", null, title), h("dl", null, rows.map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v))))))),
-    h("p", { class: "note" }, "In the timeline the height of a bar is the speed of that request, all on the same scale. One moving dot is one token."));
+    h("p", { class: "note" }, "In the timeline the height of a bar is the speed of that request, all on the same scale. One moving dot is one token."),
+    h("p", { class: "note" }, "Version " + (document.querySelector<HTMLMetaElement>("meta[name=version]")?.content ?? "unknown")));
   box.addEventListener("close", () => box.remove());
   box.addEventListener("pointerdown", (e) => { if (e.target === box) box.close(); });
   document.body.append(box);

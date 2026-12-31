@@ -27,15 +27,22 @@ export function median(values: readonly (number | null | undefined)[]): number |
   const v = values.filter((x): x is number => x !== null && x !== undefined).sort((a, b) => a - b);
   return v.length ? v[v.length >> 1]! : null;
 }
+/** Numbers in their order. A list of pairs with a rule of its own takes many times as long. */
+export const ascending = (list: readonly number[]): Float64Array => Float64Array.from(list).sort();
 /** How long stretches cover together, their sum, and how many lie over each other at most. */
 export function together(spans: readonly Span[]): { union: number; sum: number; most: number } {
-  const steps: [number, number][] = [];
-  for (const [a, b] of spans) if (b > a) steps.push([a, 1], [b, -1]);
-  steps.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const own = spans.filter(([a, b]) => b > a);
+  return overlap(own.map((p) => p[0]), own.map((p) => p[1]));
+}
+/** The same of bare numbers: when each of them begins, and when it ends. */
+export function overlap(from: readonly number[], to: readonly number[]): { union: number; sum: number; most: number } {
+  const begins = ascending(from), ends = ascending(to);
   let on = 0, union = 0, sum = 0, most = 0, was = 0;
-  for (const [at, d] of steps) {
+  for (let i = 0, k = 0; k < ends.length;) {
+    /* one that ends just then makes room for the next one first */
+    const more = begins[i]! < ends[k]!, at = more ? begins[i++]! : ends[k++]!;
     if (on > 0) { union += at - was; sum += on * (at - was); }
-    on += d;
+    on += more ? 1 : -1;
     if (on > most) most = on;
     was = at;
   }

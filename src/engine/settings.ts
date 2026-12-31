@@ -11,7 +11,7 @@ import { stats } from "./stats.ts";
 import type { LogRun, Row, Settings, SettingsRow } from "./types.ts";
 
 export interface Props { model_alias?: string; model_path?: string; total_slots?: number; build_info?: string; is_sleeping?: boolean; default_generation_settings?: { n_ctx?: number }; chat_template?: string; modalities?: Record<string, boolean> }
-export interface Model { id: string; meta?: Record<string, number> }
+export interface Model { id: string; meta?: { n_params?: number; size?: number; n_ctx_train?: number } }
 export const server = { props: null as Props | null, models: [] as Model[], lora: [] as { id: number; path: string; scale: number }[] };
 
 function settingsNow(x: Row | null): Settings {
@@ -27,11 +27,11 @@ export function settingChanges(a: Settings, b: Settings): string[] {
   if (x && y) for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
     if (x[k] === y[k]) continue;
     const name = optionLabel(k), text = (v: string) => (v === "on" ? "" : " " + optionText(k, v));
-    out.push(x[k] === undefined ? "+ " + name + text(y[k]!) : y[k] === undefined ? "− " + name + text(x[k]!) : `${name} ${optionText(k, x[k]!)} → ${optionText(k, y[k]!)}`);
+    out.push(x[k] === undefined ? "+ " + name + text(y[k]!) : y[k] === undefined ? "− " + name + text(x[k]) : `${name} ${optionText(k, x[k])} → ${optionText(k, y[k])}`);
   }
   for (const k of x && y ? ["build"] as const : Object.keys(NAMES) as (keyof typeof NAMES)[]) {
     const text = (v: string | number) => (k === "ctx" ? short(Number(v)) : String(v));
-    if (a[k] && b[k] && String(a[k]) !== String(b[k])) out.push(`${NAMES[k]} ${text(a[k]!)} → ${text(b[k]!)}`);
+    if (a[k] && b[k] && String(a[k]) !== String(b[k])) out.push(`${NAMES[k]} ${text(a[k])} → ${text(b[k])}`);
   }
   return out;
 }

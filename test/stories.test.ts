@@ -66,7 +66,7 @@ describe("whose requests they are", () => {
       await a.say(250);
       await a.work(6, 250, 3000);
       await main.work(8, 500, 10_000);
-      await s.world.sleep(away);
+      await s.clock.sleep(away);
       await main.compact(30_000, 6000, 20_000);
       await main.work(4, 400, 2000);
     }, { slots }), "Main 22 [Main 14, Agent 1 7, Summary 1]", `away for ${away} s`);
@@ -82,7 +82,7 @@ describe("whose requests they are", () => {
         await a.compact(24_000, 14_000, 12_000);
         await a.work(4, 400, 2000);
       };
-      await Promise.all([work(), s.world.sleep(6).then(() => main.work(6, 500, 1500, 9))]);
+      await Promise.all([work(), s.clock.sleep(6).then(() => main.work(6, 500, 1500, 9))]);
     }), "Main 22 [Main 8, Agent 1 13, Summary 1]");
   });
 
@@ -93,7 +93,7 @@ describe("whose requests they are", () => {
       await one.say(400, 20_000);
       /* from another computer: it begins while the first one waits for its tools */
       const second = two.say(1500).then(() => two.work(4, 400, 1200, 1));
-      await s.world.sleep(1);
+      await s.clock.sleep(1);
       await one.work(5, 400, 1500, 1);
       await second;
     }), "Main 7; Main 5");
@@ -103,7 +103,7 @@ describe("whose requests they are", () => {
     for (const [hello, wait] of [[900, 5], [4000, 5], [4000, 700]] as const) agree(await bothWays(async (s) => {
       const one = chat(s, "one", 300), two = chat(s, "two", hello);
       await one.say(400);
-      await s.world.sleep(wait);
+      await s.clock.sleep(wait);
       await two.say(450);
       await two.work(4, 350, 1300, 2);
     }), "Main 1; Main 5", `${wait} s later, first message of ${hello}`);
@@ -153,6 +153,28 @@ describe("whose requests they are", () => {
     }), "Main 12 [Main 10, Agent 1 2]");
   });
 
+  it("knows an agent again whose turn it is after another small one: the slot of that one was alike enough, so its own text was not looked for in RAM", async () => {
+    const { server, watched, later } = await bothWays(async (s) => {
+      const main = chat(s, "main"), a = agent(main, "A"), b = agent(main, "B", 900);
+      await main.say(300);
+      await main.say(500, 1500);
+      await a.say(250);
+      await b.say(300);
+      for (let i = 0; i < 4; i++) { await a.say(250, 1200); await b.say(300, 1500); }
+      await main.say(600, 1500);
+    });
+    for (const page of [watched, later]) expect([mistakes(server, page), tasksOf(page)]).toEqual([[], "Main 13 [Main 3, Agent 1 5, Agent 2 5]"]);
+  });
+  it("knows two summaries that are asked for within two seconds, and who goes on with which", async () => {
+    const { server, watched, later } = await bothWays(async (s) => {
+      const main = chat(s, "main"), work = async (x: Chat, wait: number) => { await s.clock.sleep(wait); await x.say(250); await x.work(7, 250, 5000); await x.say(250, 5000, 0.1); await x.compact(20_000, 3000, 6000); await x.work(4, 400, 2000); };
+      await main.say(300);
+      await main.say(500, 1500);
+      await Promise.all([work(agent(main, "A"), 0), work(agent(main, "B", 900), 1.6)]);
+      await main.say(600, 1500);
+    });
+    for (const page of [watched, later]) expect([mistakes(server, page), tasksOf(page)]).toEqual([[], "Main 31 [Main 3, Agent 1 13, Agent 2 13, Summary 2]"]);
+  });
   it("tells a second tab that what looked like a summary was an agent", async () => {
     const { world, server, page: first } = await begin(), second = await world.open(), lanes = (t: Tab) => t.look().lanes.map((l) => `${l.who.name} ${l.n}`);
     await world.play(async () => {
@@ -235,7 +257,7 @@ describe("what the shared context held", () => {
     });
     world.server = null;
     await world.pass(5);
-    const server = new Server(world, { before: old });
+    const server = world.server = new Server(world, { before: old });
     await world.pass(5);
     await world.play(() => chat(server, "new").work(3, 400, 2000, 1));
     await world.pass(5);
@@ -432,7 +454,7 @@ describe("a stretch of time that is over", () => {
     expect(line(f, "Main")).toEqual([[Seg.agents, Math.round((last - f.from) / 1000)]]);
   });
   it("keeps a chat in the short periods too when its agents are at work for a quarter of an hour", async () => {
-    const { world, server, page } = await begin();
+    const { world, server, page } = await begin({ context: 900_000 });
     const seen: string[][] = [];
     await world.play(async () => {
       const main = chat(server, "main");
@@ -482,9 +504,11 @@ describe("a stretch of time that is over", () => {
     const first = server.began + server.jobs[0]!.to;
     expect(compare(first + 2000, first + 12_000).split).toBeLessThan(50);
     for (const from of [hour - 3_600_000, hour]) {
-      const { split, tokens } = compare(from, from + 3_600_000), { activity: a } = page.tables.activity!, k = 29 * 24 + new Date(from).getHours(), now = page.live.hour, [sec, tools] = from === hour ? [now.sec, now.tools] : [a.sec[k]!, a.tools[k]!];
-      expect(tokens).toBe(a.gen[k]! + a.read[k]! + a.cached[k]!);
-      expect(Math.abs(split - sec / (sec + tools) * 100)).toBeLessThan(1);
+      /* the hour that is running comes with the present, and there with what is still being written; so does the time of the one before, for what still runs may have begun in it */
+      const { split, tokens } = compare(from, from + 3_600_000), { activity: a } = page.tables.activity!, k = (from < new Date(world.now).setHours(0, 0, 0, 0) ? 28 : 29) * 24 + new Date(from).getHours(), { hour: now, slots } = page.live, column = from === hour ? now : { gen: a.gen[k]!, read: a.read[k]!, cached: a.cached[k]!, ...now.before };
+      expect(column.gen + column.read + column.cached - (from === hour ? slots.reduce((sum, s) => sum + s.ctx, 0) : 0)).toBe(tokens);
+      /* of the present the last look is up to a second old, and the hour has only just begun */
+      expect(Math.abs(split - column.sec / (column.sec + column.tools) * 100)).toBeLessThan(from === hour ? 2 : 1);
     }
   });
 });
@@ -584,7 +608,7 @@ describe("what is told afterwards", () => {
       const first = s.ask(summary, text, 1000);
       await a.say(300, 9000, 0);
       await first;
-      a.text = [...AGENT, ...await s.ask(summary, text, 4000), ...words(3000)];
+      a.text = [...AGENT, ...(await s.ask(summary, text, 4000))!, ...words(3000)];
       await a.work(3, 300, 2000, 2);
       await main.say(500, 1500);
     });
@@ -608,8 +632,8 @@ describe("what is told afterwards", () => {
     page.onHear = (m) => { if (m.type === "frame") pictures.push(world.now); };
     await world.play(() => chat(server, "main").work(40, 100, 300, 0.7));
     expect(server.jobs.length).toBe(40);
-    expect(pictures.length).toBeGreaterThan(5);
-    for (const [i, t] of pictures.entries()) if (i > 1) expect(t - pictures[i - 1]!).toBeGreaterThanOrEqual(5000);
+    expect(pictures.length).toBeGreaterThan(3);
+    for (const [i, t] of pictures.entries()) if (i > 1) expect(t - pictures[i - 1]!).toBeGreaterThanOrEqual(9750);
   });
 
   it("says how few requests ran at once, not that it was none", async () => {

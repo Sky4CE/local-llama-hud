@@ -1,7 +1,6 @@
 /* One dot is one token. They leave the model on the right and run into the timeline, in the colour of the
  * agent they belong to: how dense they are is how fast it writes. The dots of the next moment are drawn all at
  * once on a strip that the graphics card then moves by itself: between two looks at the server nothing is drawn. */
-import { clamp } from "../shared/base.ts";
 import type { SlotNow } from "../shared/protocol.ts";
 import { h } from "./dom.ts";
 import { effects } from "./effects.ts";
@@ -22,10 +21,12 @@ export class Stream {
     for (const { y, color, slot } of list) {
       let l = this.lanes.get(slot.slot);
       if (!l || l.task !== slot.task || slot.gen < l.gen) this.lanes.set(slot.slot, l = { y, color, gen: slot.gen, task: slot.task, at: now, until: Math.max(now + SPARE, l?.until ?? 0), dots: l?.dots ?? [] });
-      const n = slot.gen - l.gen, ms = Math.min(1000, now - l.at);
+      /* two looks are always a second and the time of an answer apart */
+      const n = slot.gen - l.gen, ms = Math.min(AHEAD - 3 * SPARE, now - l.at);
       /* what has come since the last look leaves during the time until the next one */
       if (n > 0 && ms > 0) {
-        const start = clamp(l.until, now, now + 3 * SPARE);
+        /* without its reserve, as at the beginning, it gets a new one: else every look would leave a hole */
+        const start = l.until < now ? now + SPARE : Math.min(l.until, now + 3 * SPARE);
         for (let i = 0, k = Math.min(400, n); i < k; i++) l.dots.push({ born: start + (i + Math.random()) / k * ms, y: (Math.random() - 0.5) * 13 });
         l.gen = slot.gen;
         l.at = now;

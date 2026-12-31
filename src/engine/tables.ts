@@ -1,5 +1,5 @@
 /* The tables and the details of one row, as the page shows them. */
-import { HOUR, lowerBound, maxOf, median, MINUTE, minOf, sumOf, together, type Span } from "../shared/base.ts";
+import { lowerBound, maxOf, median, MINUTE, minOf, sumOf, together, type Span } from "../shared/base.ts";
 import { dayKey, digits, duration, exact, fmtRate, keyToTime, percent, short, when, whole } from "../shared/format.ts";
 import type { Activity, AdviceRow, Counters, DayRow, EventRow, HourNow, Person, RequestDetail, RequestRow, ServerInfo, SettingRow, SlotDetail, SlotRow, SpanFacts, TaskDetail, TaskRow, View } from "../shared/protocol.ts";
 import { Seg } from "../shared/protocol.ts";
@@ -7,15 +7,15 @@ import { SENSORS } from "../shared/sensors.ts";
 import { advice } from "./advice.ts";
 import { hasMonitor } from "./env.ts";
 import { shownEvents } from "./events.ts";
-import { sensorStats } from "./hardware.ts";
+import { hwTable, sensorStats } from "./hardware.ts";
 import { currentTask } from "./health.ts";
 import { knownUntil, slotSpeed, watch } from "./live.ts";
 import { log } from "./logfile.ts";
 import { fileName, optionLabel } from "./options.ts";
-import { CLIENT_GAP_MS, genSeconds, partsOf, promptOf, rows, rowsDuring, rowsIn, secondsOf, spansOf, startOf, stepsOf, workBetween, workIn } from "./rows.ts";
+import { CLIENT_GAP_MS, genSeconds, newest, news, otherStart, partsOf, promptOf, rows, rowsDuring, rowsIn, secondsOf, spansOf, startOf, startsIn, stepsOf, workBetween, workIn } from "./rows.ts";
 import { server, settingChanges, speedChange } from "./settings.ts";
 import { slowText } from "./slow.ts";
-import { speedBetween, speedOf } from "./speed.ts";
+import { isLong, speedOf, speedOver } from "./speed.ts";
 import { stats, taskById } from "./stats.ts";
 import { agentsOf, goesInCircles, isShortTask, isSummary, mainTask, roomOf, rowsOfTask } from "./talks.ts";
 import { sensorData, type Range, tilesOf } from "./view.ts";
@@ -50,7 +50,9 @@ function workPicture(list: Task[], start: number, last: number): Float32Array<Ar
   }
   return out;
 }
-let pictures = new Map<string, Float32Array<ArrayBuffer>>();
+/** The picture of every task and how long it was at work: both change only with a request of its own. */
+interface Done { work: Float32Array<ArrayBuffer>; sec: number }
+let done = new Map<string, Done>();
 /** Whose requests are running; of agents that have not finished one yet only who has started them is known. */
 export function atWork(now: number): { own: Set<unknown>; boss: Set<unknown> } {
   const who = [...whoRuns(runningWork(now), now).values()], cur = currentTask(now);
@@ -58,11 +60,12 @@ export function atWork(now: number): { own: Set<unknown>; boss: Set<unknown> } {
 }
 export function taskTable(now: number): { tasks: TaskRow[]; short: TaskRow | null } {
   const busy = atWork(now), all = [...stats.tasks].sort((a, b) => b.last - a.last), main = mainTask(), ids = new Set(all.map((v) => v.id)), under = (v: Task) => !!v.boss && ids.has(v.boss);
-  const small = all.filter((v) => v !== main && !under(v) && !all.some((q) => q.boss === v.id) && isShortTask(v) && !v.name && !v.refused), kept = new Map<string, Float32Array<ArrayBuffer>>();
+  const small = all.filter((v) => v !== main && !under(v) && !all.some((q) => q.boss === v.id) && isShortTask(v) && !v.name && !v.refused), kept = new Map<string, Done>();
   const make = (v: Task, team: Task[], sums = 0, whole = false): TaskRow => {
-    const every = [v, ...team], start = minOf(every, (q) => q.start), last = maxOf(every, (q) => q.last), room = roomOf(v.nCtx ? v : { ...v, nCtx: watch.nCtx }), key = v.id + "/" + every.length + "/" + last, work = pictures.get(key) ?? workPicture(every, start, last), sum = (f: (q: Task) => number) => sumOf(every, f);
-    kept.set(key, work);
-    return { id: v.id, name: v.name, who: person(v), start, last, n: sum((q) => q.n), gen: sum((q) => q.gen), read: sum((q) => q.read), cached: sum((q) => q.cached), sec: taskSeconds(every), wh: sum((q) => q.wh), ctx: room?.used ?? 0, nCtx: v.nCtx || watch.nCtx, packed: v.packed,
+    const every = [v, ...team], start = minOf(every, (q) => q.start), last = maxOf(every, (q) => q.last), room = roomOf(v.nCtx ? v : { ...v, nCtx: watch.nCtx }), sum = (f: (q: Task) => number) => sumOf(every, f), n = sum((q) => q.n);
+    const key = [v.id, every.length, last, n, news.all].join(), own = done.get(key) ?? { work: workPicture(every, start, last), sec: taskSeconds(every) }, { work, sec } = own;
+    kept.set(key, own);
+    return { id: v.id, name: v.name, who: person(v), start, last, n, gen: sum((q) => q.gen), read: sum((q) => q.read), cached: sum((q) => q.cached), sec, wh: sum((q) => q.wh), ctx: room?.used ?? 0, nCtx: v.nCtx || watch.nCtx, packed: v.packed,
       state: stateOf(v, now, every.some((q) => busy.own.has(q.id)) || (whole && busy.boss.has(v.id))), team: [], ids: every.map((q) => q.id), sums, agents: team.filter((q) => !isSummary(q)).length, work };
   };
   const tasks = all.filter((v) => !small.includes(v) && !under(v)).map((v) => {
@@ -72,7 +75,7 @@ export function taskTable(now: number): { tasks: TaskRow[]; short: TaskRow | nul
     return row;
   }).sort((a, b) => b.last - a.last);
   const out = { tasks, short: small.length ? { ...make(small[0]!, small.slice(1)), state: "" as const, ctx: 0 } : null };
-  pictures = kept;
+  done = kept;
   return out;
 }
 
@@ -87,11 +90,15 @@ const SORT: Record<string, (x: Row) => number> = {
   ctx: (x) => x.ctx || 0, draft: (x) => x.draft ?? -1, wait: (x) => x.readSec, time: secondsOf,
 };
 const SHOWN = 200;
-export function requestTable(view: View, r: Range): { rows: RequestRow[]; count: number; all: number; people: number; only: Person | null; draft: boolean } {
-  const all = rowsIn(r.from, r.to), list = view.only === null ? all : all.filter((x) => x.conv === view.only), by = SORT[view.sort.key] ?? SORT.t!, sorted = [...list].sort((a, b) => (view.sort.down ? by(b) - by(a) : by(a) - by(b)));
-  const only = typeof view.only === "number" ? taskById(view.only) : undefined, names = new Set(all.filter((x) => x.conv && !x.side).map((x) => whoSent(x)!.name));
-  return { count: list.length, all: all.length, people: names.size, only: only ? person(only) : null, draft: list.some((x) => x.draft !== null && x.draft !== undefined),
-    rows: sorted.slice(0, SHOWN).map((x) => {
+export function requestTable(view: View, r: Range): { rows: RequestRow[]; cut: boolean; count: number; all: number; people: number; only: Person | null; draft: boolean } {
+  const all = rowsIn(r.from, r.to), list = view.only === null ? all : all.filter((x) => x.conv === view.only), { key, down } = view.sort, by = SORT[key] ?? SORT["t"]!;
+  /* in the order of time they are already */
+  const shown = by !== SORT["t"] ? [...list].sort((a, b) => (down ? by(b) - by(a) : by(a) - by(b))).slice(0, SHOWN) : down ? list.slice(-SHOWN).reverse() : list.slice(0, SHOWN);
+  const only = typeof view.only === "number" ? taskById(view.only) : undefined, talks = new Map<number, Row>();
+  for (const x of all) if (x.conv && !x.side) talks.set(x.conv, x);
+  const names = new Set([...talks.values()].map((x) => whoSent(x)!.name));
+  return { cut: list.length > SHOWN, count: sumOf(list, (x) => x.n), all: sumOf(all, (x) => x.n), people: names.size, only: only ? person(only) : null, draft: list.some((x) => x.draft !== null && x.draft !== undefined),
+    rows: shown.map((x) => {
       const w = whoSent(x);
       return { t: x.t, n: x.n, who: w && { id: w.id, name: w.name, no: w.no }, tps: x.gen < 5 ? 0 : x.tps, gen: x.gen, prompt: promptOf(x), cached: x.cached, ctx: x.ctx ?? 0, nCtx: x.nCtx ?? 0, draft: x.draft ?? null, wait: x.readSec, sec: secondsOf(x), hold: x.hold ?? 0,
         stopped: x.stopped ?? "", side: !!x.side, slow: x.slow ? slowText(x.tps, x.slow) : "", lost: x.lost ? `${whole(x.lost.tok)} tokens were read again, ${duration(x.lost.sec)}${x.lost.why ? ": " + lostWhy(x.lost) : ""}` : "", paused: !!x.paused };
@@ -112,10 +119,10 @@ export function requestDetail(t: number): RequestDetail | null {
   add("Context left", x.ctx && x.nCtx ? whole(x.nCtx - x.ctx) : "");
   add("At the same time", x.par ? `up to ${x.par} requests` : "");
   add("Sampling", Object.entries({ temperature: "temp", top_p: "top_p", top_k: "top_k", min_p: "min_p", repeat_penalty: "repeat", presence_penalty: "presence" }).filter(([k]) => p[k] !== undefined).map(([k, n]) => n + " " + param(p[k])).join(" · "), true);
-  add("Answer limit", typeof p.max_tokens === "number" && p.max_tokens > 0 ? whole(p.max_tokens) + " tokens" : "");
+  add("Answer limit", typeof p["max_tokens"] === "number" && p["max_tokens"] > 0 ? whole(p["max_tokens"]) + " tokens" : "");
   if (h) {
     add("GPU", [h.load === null ? "" : h.load + "%", h.power === null ? "" : h.power + " W", h.temp === null ? "" : h.temp + " °C", h.vram === null ? "" : h.vram + " GB"].filter(Boolean).join(" · "), true);
-    add("Energy", h.wh === null ? "" : `${exact(h.wh)} Wh · ${exact(h.wh / x.gen * 1000)} per 1k`, true);
+    add("Energy", h.wh === null ? "" : `${exact(h.wh)} Wh` + (x.gen ? ` · ${exact(h.wh / x.gen * 1000)} per 1k` : ""), true);
   }
   add("Sent by", who && (who.no || who.name !== "Main") ? who.name : "");
   add("Task", x.task === null || x.task === undefined ? "" : `#${x.task}` + (x.slot === null || x.slot === undefined ? "" : ` · slot ${x.slot}`));
@@ -128,6 +135,8 @@ function paceCurve(x: Row): RequestDetail["curve"] {
   if (!p || p.length < 6 || turn === undefined) return null;
   const t = [turn - start], v = [p[1]!];
   for (let i = 0; i < p.length; i += 2) { t.push(x.t - p[i]! - start); v.push(p[i + 1]!); }
+  /* the last look was a moment before its end */
+  if (t[t.length - 1]! < x.t - start) { t.push(x.t - start); v.push(v[v.length - 1]!); }
   return { t: Float32Array.from(t), v: Float32Array.from(v) };
 }
 
@@ -142,7 +151,7 @@ export function taskDetail(id: number, width: number): TaskDetail | null {
     const before = own[i - 1], begin = startOf(x), start = before ? Math.max(before.t, begin) : begin;
     if (before && start > before.t) {
       const waited = agents.some(([a, b]) => Math.min(b, start) - Math.max(a, before.t) > (start - before.t) * 0.5), summed = notes.some(([a, b]) => a >= before.t - 500 && b <= start + 500);
-      parts.push({ kind: summed ? Seg.summary : waited ? Seg.agents : start - before.t <= CLIENT_GAP_MS ? Seg.tools : -1, from: before.t, to: start, ctx0: ctx, ctx1: ctx, t: 0, n: 0, tps: 0 });
+      parts.push({ kind: summed ? Seg.summary : waited ? Seg.agents : start - before.t <= CLIENT_GAP_MS && !otherStart(before, x) ? Seg.tools : -1, from: before.t, to: start, ctx0: ctx, ctx1: ctx, t: 0, n: 0, tps: 0 });
     }
     for (const p of partsOf(x)) {
       if (p.to <= start) continue;
@@ -191,26 +200,31 @@ export function spanFacts(q: { t?: number; ids?: number[]; from?: number; to?: n
   if (!(to > from)) return null;
   const inside = list.length ? list : rowsDuring(from, to), few = inside.length <= 3000, clip = (l: readonly Span[]): Span[] => l.map(([a, b]) => [Math.max(from, a), Math.min(to, b)] as const).filter(([a, b]) => b > a);
   /* a stretch of time counts as it does when it is chosen: the requests that have ended in it, and the time with all that still runs and with pauses up to its edges */
-  const running: Span[] = list.length ? [] : runningWork(now).map((g) => [g.from, now] as const), ran = clip([...spansOf(inside), ...running]), work = list.length ? workIn(ran, from, to) : workBetween(from, to, running);
-  const spans = ran.length ? merged(ran) : [[from, to] as const], gen = list.length === 1 ? (list[0]!.gen > 0 ? list[0]!.tps : null) : speedBetween(speedOf("gen", from, to), from, to), read = list.length === 1 ? (list[0]!.read > 0 && list[0]!.readSec > 0 ? list[0]!.read / list[0]!.readSec : null) : speedBetween(speedOf("read", from, to), from, to);
+  const running: Span[] = list.length ? [] : runningWork(now).map((g) => [g.from, now] as const), ran = clip([...spansOf(inside), ...running]), work = list.length ? workIn(ran, from, to, startsIn([...list].sort((a, b) => a.t - b.t))) : workBetween(from, to, running);
+  /* requests are measured while they ran, whatever others did in their breaks; a stretch of time as a whole */
+  const spans = ran.length ? merged(ran) : [[from, to] as const], over: readonly Span[] = list.length ? spans : [[from, to]], [one] = list.length === 1 ? list : [];
+  const gen = one ? (one.gen > 0 ? one.tps : null) : speedOver(speedOf("gen", from, to), over), read = one ? (one.read > 0 && one.readSec > 0 ? one.read / one.readSec : null) : speedOver(speedOf("read", from, to), over);
   const range: Range = { from, to, live: false, label: "" };
-  return { from, to, spans: spans.flat(), gen, read, busy: sumOf(spans, ([a, b]) => b - a) / (to - from), one: list.length === 1, tiles: { ...tilesOf(list.length ? list : rowsIn(from, to)), ...(ran.length ? { time: together(ran).union / 1000 } : {}), ...(work.model + work.client ? { split: work.model / (work.model + work.client) * 100 } : {}) }, rows: few ? inside.map((x) => x.t) : [], talks: few ? [...new Set(inside.flatMap((x) => (x.conv ? [x.conv] : [])))] : [],
-    sensors: hasMonitor() ? SENSORS.map((s, i) => { const f = spans.length > 60 || to - from > 6 * HOUR ? sensorData(i, range, 200)?.facts : overSpans(s.id, spans); return f ? (s.heat ? f.hi : f.avg) : null; }) : [] };
+  return { from, to, spans: spans.flat(), gen, read, busy: sumOf(spans, ([a, b]) => b - a) / (to - from), one: !!one, tiles: { ...tilesOf(list.length ? list : rowsIn(from, to)), ...(ran.length ? { time: together(ran).union / 1000 } : {}), ...(work.model + work.client ? { split: work.model / (work.model + work.client) * 100 } : {}) }, rows: few ? inside.map((x) => x.t) : [], talks: few ? [...new Set(inside.flatMap((x) => (x.conv ? [x.conv] : [])))] : [],
+    sensors: hasMonitor() ? SENSORS.map((s, i) => { const f = over.length > 1500 ? sensorData(i, range, 200)?.facts : overSpans(i, over); return f ? (s.heat ? f.hi : f.avg) : null; }) : [] };
 }
 const merged = (spans: Span[]): Span[] => { const out: [number, number][] = []; for (const [a, b] of [...spans].sort((p, q) => p[0] - q[0])) { const z = out[out.length - 1]; if (z && a <= z[1] + 500) z[1] = Math.max(z[1], b); else out.push([a, b]); } return out; };
-function overSpans(id: string, spans: readonly Span[]): { avg: number; hi: number } | null {
+function overSpans(index: number, spans: readonly Span[]): { avg: number; hi: number } | null {
   let sum = 0, ms = 0, hi = -Infinity;
-  for (const [a, b] of spans) { const f = sensorStats(id, a, b); if (!f) continue; sum += f.avg * (b - a); ms += b - a; hi = Math.max(hi, f.hi); }
+  for (const [a, b] of spans) { const f = isLong(a, b) || a < hwTable.first - 5000 ? sensorData(index, { from: a, to: b, live: false, label: "" }, 200)?.facts : sensorStats(SENSORS[index]!.id, a, b); if (!f) continue; sum += f.avg * (b - a); ms += b - a; hi = Math.max(hi, f.hi); }
   return ms ? { avg: sum / ms, hi } : null;
 }
 
 /* ── days, settings, events ── */
 const nextDay = (t: number): number => { const d = new Date(t); d.setDate(d.getDate() + 1); return d.getTime(); };
+/** How long the model was at work on each day. On one that is over nothing changes any more, except by a request that was still running at midnight. */
+const worked = new Map<string, { sign: string; sec: number }>();
 export function dayTable(): DayRow[] {
   return Object.keys(stats.days).sort().reverse().map((key) => {
-    const d = stats.days[key]!, from = keyToTime(key), to = nextDay(from), own = rowsIn(from, to - 1);
+    const d = stats.days[key]!, from = keyToTime(key), to = nextDay(from), a = lowerBound(rows, from), b = lowerBound(rows, to), sign = [b - a, rows[a]?.t, rows[b - 1]?.t, d.n, news.all, ...rowsDuring(to - 1, to).map((x) => x.t)].join(), old = worked.get(key);
     /* side by side counts once; without the requests of that day the plain sums have to do */
-    const sec = sumOf(own, (x) => x.n) >= d.n * 0.95 && own.length ? workIn(spansOf(own), from, to).model : d.genSec + d.readSec;
+    const sec = old?.sign === sign ? old.sec : b > a && sumOf(rows.slice(a, b), (x) => x.n) >= d.n * 0.95 ? workBetween(from, to).model : d.genSec + d.readSec;
+    worked.set(key, { sign, sec });
     return { key, from, to, n: d.n, gen: d.gen, read: d.read, cached: d.cached, tps: d.genSec > 0 ? d.gen / d.genSec : 0, sec, wh: d.wh, away: d.away ?? 0 };
   });
 }
@@ -250,18 +264,18 @@ export function activityTable(now: number): Activity {
 export function hourNow(now: number, work: readonly Running[]): HourNow {
   const from = new Date(now).setMinutes(0, 0, 0), own = rowsIn(from, now), running = work.map((g) => [g.from, now] as const), sum = (f: (x: { gen: number; read: number; cached: number | null }) => number) => sumOf(own, f) + sumOf(work, f);
   /* What still runs may have begun before the full hour, or the pause before it. The table knows only what has ended: without this the hour that is over would lose its part, and get it back at the end */
-  const { model, client } = workBetween(from, now, running), was = workBetween(from - HOUR, from, running);
-  return { from, gen: sum((x) => x.gen), read: sum((x) => x.read), cached: sum((x) => x.cached || 0), sec: model, tools: client, n: sumOf(own, (x) => x.n) + work.length, before: { from: from - HOUR, sec: was.model, tools: was.client } };
+  const { model, client } = workBetween(from, now, running), start = new Date(from - 1).setMinutes(0, 0, 0), was = workBetween(start, from, running);
+  return { from, gen: sum((x) => x.gen), read: sum((x) => x.read), cached: sum((x) => x.cached || 0), sec: model, tools: client, n: sumOf(own, (x) => x.n) + work.length, before: { from: start, sec: was.model, tools: was.client } };
 }
 
 /* ── the slots ── */
-export function slotTable(now: number): { slots: SlotRow[]; counters: Counters | null } {
+export function slotTable(now: number): { slots: SlotRow[]; off: boolean; counters: Counters | null } {
   const work = runningWork(now), who = whoRuns(work, now), m = watch.metrics, of = (name: string) => m?.["llamacpp:" + name] ?? 0;
   const slots = [...watch.holds].map(([id, holds]): SlotRow => {
-    const g = work.find((q) => q.slot === id && watch.slots.has(id)), w = g && who.get(g), x = rows.findLast((q, i) => i > rows.length - 400 && q.slot === id && q.log === log.run?.id), p = w ? nameOf(w) : g || !x ? null : whoSent(x);
+    const g = work.find((q) => q.slot === id && watch.slots.has(id)), w = g && who.get(g), x = newest(400, (q) => q.slot === id && q.log === log.run?.id), p = w ? nameOf(w) : g || !x ? null : whoSent(x);
     return { id, state: !g ? "free" : g.held ? "hold" : g.gen ? "gen" : "read", who: p && { id: p.id, name: p.name, no: p.no }, holds, nCtx: watch.nCtx, task: g?.task ?? x?.task ?? null, read: g?.read ?? x?.read ?? 0, cached: g?.cached ?? x?.cached ?? 0, gen: g?.gen ?? x?.gen ?? 0, tps: g ? Math.round(slotSpeed(id)) : x?.tps ?? 0, last: g ? null : x?.t ?? null };
   }).sort((a, b) => a.id - b.id);
-  return { slots, counters: m && { read: of("prompt_tokens_total"), readSec: of("prompt_seconds_total"), cached: of("prompt_tokens_cached_total"), gen: of("tokens_predicted_total"), genSec: of("tokens_predicted_seconds_total"), decodes: of("n_decode_total"), busy: of("n_busy_slots_per_decode"), most: of("n_tokens_max"), waiting: watch.waiting, paused: of("kv_preemptions_total") } };
+  return { slots, off: watch.noSlots, counters: m && { read: of("prompt_tokens_total"), readSec: of("prompt_seconds_total"), cached: of("prompt_tokens_cached_total"), gen: of("tokens_predicted_total"), genSec: of("tokens_predicted_seconds_total"), decodes: of("n_decode_total"), busy: of("n_busy_slots_per_decode"), most: of("n_tokens_max"), waiting: watch.waiting, paused: of("kv_preemptions_total") } };
 }
 export function slotDetail(id: number): SlotDetail | null {
   const p = watch.params.get(id), text = (v: unknown): string => (Array.isArray(v) ? v.map(text).join(", ") : v !== null && typeof v === "object" ? JSON.stringify(v) : param(v));

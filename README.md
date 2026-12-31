@@ -35,7 +35,7 @@ Bookmark that address. Without sensors leave `monitor=` out, without an API key 
 | `server=` | Address of llama-server |
 | `#key=` | API key. It stays in the browser and is only ever sent to that server |
 | `monitor=` | Address of LibreHardwareMonitor. Without it nothing about the hardware is shown |
-| `log=` | Another address of the server log. By default the page looks for it on the server itself |
+| `log=` | Another place of the log on llama-server itself, such as `/logs/server.log`. By default the page looks for `server.log`; with nothing behind the `=` it does without |
 | `poll=` | How often to ask, in ms (200 to 60000). The list in the status bar does the same |
 
 It is developed and tested in Chrome, on macOS. Edge and other browsers built on Chromium 120 or newer should do as well; Firefox and Safari have not been tried.
@@ -109,13 +109,13 @@ Without `monitor=` nothing about the hardware is asked or shown.
 
 ## Privacy
 
-- The page asks llama-server, its log and LibreHardwareMonitor. There is no telemetry and nothing is loaded from the internet.
+- The page asks llama-server, its log and LibreHardwareMonitor. There is no telemetry and nothing is loaded from the internet. Only its own two scripts may run in it.
 - The API key stands behind the `#` of the address, which browsers do not send along. It is still part of your bookmark: do not share that.
 - Everything it remembers is in the browser (localStorage `local-llama-hud-*`, IndexedDB `local-llama-hud` and `local-llama-hud-recent`). Every browser and every profile has a history of its own.
 
 ## Build it yourself
 
-Node 22.12 or newer. esbuild, TypeScript and Vitest are only needed to build and test; the result has no dependencies.
+Node 22.18, 24, or 26 and newer, which runs the TypeScript of `tools` as it is. What `npm ci` installs is only needed to build and test; the result has no dependencies.
 
 ```sh
 git clone https://github.com/Sky4CE/local-llama-hud.git
@@ -124,25 +124,47 @@ npm ci
 npm run build     # src/ -> dist/index.html
 ```
 
+The page is made smaller, but not disguised: `npm run build -- --dev` gives the same with all of its names, for a look with the developer tools.
+
 | Command | What it does |
 |---|---|
 | `npm run build` | Writes `dist/index.html`, the whole dashboard |
-| `npm run check` | Checks the types |
-| `npm test` | Runs the tests |
+| `npm run check` | Checks the types, with every strict rule there is |
+| `npm run lint` | Looks for what the types do not find |
+| `npm test` | Runs the tests; `npm run coverage` also tells what they do not reach |
 | `npm run demo` | Plays a llama-server and its sensors, to look at the page without either. Build first, then open the address it prints |
+| `npm run look` | Opens the built page in a Chrome without a window, holds its figures against the log, opens everything in it, and leaves pictures in `dist/look` |
 
 | Folder | What is in it |
 |---|---|
 | `src/shared` | What both sides need: numbers, formats, the list of sensors, the messages between page and engine (`protocol.ts`) |
 | `src/engine` | Runs in a worker: asks the server and the sensors, reads the log, counts, stores, and works out every picture |
 | `src/ui` | Runs in the page and only draws: `stage.ts` the large chart, `rail.ts` the sensors, `kpis.ts` the tiles, `work.ts` tasks and requests, `slots.ts` slots and counters of the server, `bar.ts` the status bar, `large.ts` and `full.ts` what covers the whole window, `link.ts` what lights up together, `space.ts` the 3D scenes, … |
-| `test` | Small tests of what can be tested alone, and made-up stories of a client that are played to the whole engine (`stories.test.ts`) |
-| `tools` | `stand-in.mjs` plays llama-server and LibreHardwareMonitor: a main chat, three agents, pauses, a log |
+| `test` | Small tests of what can be tested alone, made-up stories of a client that are played to the whole engine (`stories.test.ts`), and the whole page in a made-up browser (`page-….test.ts`) |
+| `tools` | The build, the look at the page in a real browser, and the demo: `llama.ts` is a made-up llama-server, `computer.ts` its sensors, `scenes.ts` what happens there |
 | `examples` | A start file for the server |
 
 How a picture comes about: the engine sends `live` (what happens now), `frame` (everything that belongs to the chosen period, already reduced to the width of the screen) and tables. The page keeps the latest of each and draws all of it in one go.
 
 `NOTES.md` holds the decisions and why they were made, `AUDIT.md` the mistakes that were already made once.
+
+### The demo
+
+`npm run demo` plays a good day without end: a chat that starts agents, tools at work, two people at once, long texts that are summed up. What one hopes never to see has scenes of its own, `npm run demo -- help` lists them:
+
+| Scene | What happens |
+|---|---|
+| `crowd` | More requests than slots, and more text than the context holds: some wait, others are paused |
+| `full` | An answer is cut off at the end of the context, then a request is refused |
+| `slow` | Another program on the graphics card, then heat, then too little memory |
+| `stuck`, `circles`, `errors` | A model that hangs, one that repeats itself, requests that are stopped or fail |
+| `restart`, `crash`, `silence` | The server is started again with other settings, goes down, or takes every call without an answer |
+| `again`, `blind`, `sleep` | Texts that have to be read again, sensors that go away, a model that is unloaded |
+| `many`, `one`, `apart` | Sixteen slots, a single one, or slots that do not share one context |
+| `plain`, `older`, `bare`, `key` | A server without a log, an old one, one without `--metrics`, one with a key |
+| `all` | Everything that goes wrong, one after the other |
+
+`--days 30` gives it a history of so many days, `--seed 3` other numbers, and a number is the port. The tests play the same scenes.
 
 ## Known limits
 
@@ -151,7 +173,7 @@ How a picture comes about: the engine sends `live` (what happens now), `frame` (
 
 ## Contributing
 
-Issues and pull requests are welcome. Please run `npm run check` and `npm test` before you send one. When you attach a server log or a start file, take the API key out first.
+Issues and pull requests are welcome. Please run `npm run check`, `npm run lint` and `npm test` before you send one, and `npm run look` if it changes what is to be seen. When you attach a server log or a start file, take the API key out first.
 
 ## License
 

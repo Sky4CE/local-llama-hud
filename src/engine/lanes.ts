@@ -2,7 +2,7 @@
  * without the log one line for each slot. */
 import { MINUTE, together } from "../shared/base.ts";
 import { log } from "./logfile.ts";
-import { CLIENT_GAP_MS, lastRow, activeSince, rowsIn, startOf } from "./rows.ts";
+import { CLIENT_GAP_MS, lastRow, activeSince, rowsDuring, rowsIn, startOf, startsIn } from "./rows.ts";
 import { taskById } from "./stats.ts";
 import type { Id, Row } from "./types.ts";
 import { fullName, setFresh, whoIs, whoRan, whoRuns, type RunningWho, type Who } from "./who.ts";
@@ -22,8 +22,8 @@ interface Talk { id: Id; boss: number | null; sum: boolean; of?: number; fresh: 
 const workOf = (list: readonly Seg[], from: number, to: number): number => list.reduce((a, s) => (s.gap ? a : a + Math.max(0, Math.min(to, s.to) - Math.max(from, s.from))), 0);
 export function lanesIn(from: number, to: number, now: number): Lane[] {
   /* what still runs belongs to every stretch that it has begun before, also to one that ended a while ago */
-  const near = rowsIn(from - 10 * MINUTE, to + 15 * MINUTE), list = near.filter((x) => startOf(x) < to), all = runningWork(now), work = all.filter((g) => g.from < to), running = whoRuns(all, now);
-  if (!log.exact && !list.some((x) => x.log && x.conv)) return slotLanes(list, work, from, to);
+  const near = [...rowsIn(from - 10 * MINUTE, to + 15 * MINUTE), ...rowsDuring(from, to).filter((x) => x.t > to + 15 * MINUTE)], list = near.filter((x) => startOf(x) < to), all = runningWork(now), work = all.filter((g) => g.from < to), running = whoRuns(all, now);
+  if (!log.exact && !list.some((x) => x.log && x.conv)) return slotLanes(list, work, from, to, near);
   const talks = new Map<Id, Talk>(), talk = (id: Id, boss: number | null, more: { sum?: boolean; of?: number; fresh?: boolean } = {}): Talk => {
     let v = talks.get(id);
     if (!v) talks.set(id, v = { id, boss, sum: !!more.sum, ...(more.of ? { of: more.of } : {}), fresh: !!more.fresh, list: [], first: 0, last: 0, end: 0, next: 0, till: 0 });
@@ -77,24 +77,25 @@ export function lanesIn(from: number, to: number, now: number): Lane[] {
     const kind = v.fresh ? open : v.sum ? notes : v.boss ? agents : mains, lane = kind.find((l) => l.end <= v.first);
     if (lane) { lane.talks.push(v); lane.end = v.end; } else kind.push({ talks: [v], end: v.end });
   }
-  if (mains.length + agents.length + notes.length + open.length > MOST) return slotLanes(list, work, from, to);
+  if (mains.length + agents.length + notes.length + open.length > MOST) return slotLanes(list, work, from, to, near);
+  const starts = startsIn(near);
   const finish = (lane: Open, name: (who: Who[]) => string, fixed?: number): Lane => {
     const who = lane.talks.map((v) => whoIs(v.id, v.boss, v.sum)), one = who.length === 1 ? who[0]! : null, segs: Seg[] = [];
     for (const v of lane.talks) {
       const mine = crew.get(v.id) ?? none;
       v.list.forEach((s, i) => {
         const p = v.list[i - 1];
-        if (p && s.from > p.to) segs.push(...gapBetween(p.to, s.from, mine, v.id));
+        if (p && s.from > p.to) segs.push(...gapBetween(p.to, s.from, mine, v.id, starts));
         segs.push(s);
       });
       /* the pause at the right edge: up to its next request, or it waits even now. An agent is not gone between two of its requests */
       const edge = Math.min(to, now), late = mine.filter((q) => q.till >= Math.min(edge, now - (q.sum ? 1500 : 15_000)));
-      if (v.next > v.last) segs.push(...gapBetween(v.last, v.next, mine, v.id));
+      if (v.next > v.last) segs.push(...gapBetween(v.last, v.next, mine, v.id, starts));
       else if (late.length && v.last < edge - 500) segs.push({ from: v.last, to: now, gap: late.some((q) => !q.sum) ? "agents" : "summary", id: v.id });
       else {
         /* they have ended and it has not gone on yet: it waited up to there */
         const over = mine.reduce((a, q) => (q.sum ? a : Math.max(a, q.till)), 0);
-        if (over > v.last + 500) segs.push(...gapBetween(v.last, over, mine, v.id).filter((s) => s.gap === "agents"));
+        if (over > v.last + 500) segs.push(...gapBetween(v.last, over, mine, v.id, starts).filter((s) => s.gap === "agents"));
       }
     }
     const shown = segs.filter((s) => s.to > from && s.from < to), own = shown.filter((s) => !s.gap);
@@ -110,15 +111,15 @@ export function lanesIn(from: number, to: number, now: number): Lane[] {
     ...notes.map((l) => finish(l, () => "Summary", -2)), ...open.map((l) => finish(l, () => "New", -3))].filter((l) => l.list.length);
 }
 /** What happened between two requests of a conversation: it waited for its agents, or the client worked. */
-function gapBetween(from: number, to: number, mine: Talk[], id: Id): Seg[] {
+function gapBetween(from: number, to: number, mine: Talk[], id: Id, starts: readonly number[]): Seg[] {
   /* while its summary is written it may go on: it waits only if all of that falls into the pause */
   if (mine.some((q) => q.sum && q.list.some((s) => s.from >= from - 500 && s.to <= to + 500))) return [{ from, to, gap: "summary", id }];
   const busy = mine.length ? together(mine.filter((q) => !q.sum && q.till > from && q.first < to).map((q) => [Math.max(from, q.first), Math.min(to, q.till)] as const)).union : 0;
   if (busy > (to - from) * 0.5) return [{ from, to, gap: "agents", id }];
-  return to - from <= CLIENT_GAP_MS ? [{ from, to, gap: "tools", id }] : [];
+  return to - from <= CLIENT_GAP_MS && !starts.some((t) => t >= from && t <= to) ? [{ from, to, gap: "tools", id }] : [];
 }
 /** What is known without the log. */
-function slotLanes(list: Row[], work: Running[], from: number, to: number): Lane[] {
+function slotLanes(list: Row[], work: Running[], from: number, to: number, near: Row[] = []): Lane[] {
   const lanes = new Map<number, { list: Seg[]; last: Seg | null }>(), busy: number[] = [];
   const add = (slot: number, s: Seg, again: boolean) => {
     let l = lanes.get(slot);
@@ -136,11 +137,13 @@ function slotLanes(list: Row[], work: Running[], from: number, to: number): Lane
     add(slot, { from: a, to: x.t, x, id: x.conv ?? x.t }, !!x.conv && lanes.get(slot)?.last?.x?.conv === x.conv);
   }
   for (const g of work) add(g.slot, { from: g.from, to: g.to, g, id: "slot/" + g.slot }, g.again);
+  /* what a pause was that goes on over the right edge only the request that ended it can tell */
+  for (const [slot, { last, list: own }] of lanes) { const next = last?.x?.conv ? near.find((x) => startOf(x) >= to && x.slot === slot) : undefined; if (next && next.conv === last!.x!.conv && startOf(next) - last!.to <= CLIENT_GAP_MS) own.push({ from: last!.to, to: startOf(next), gap: "tools", id: last!.id }); }
   return [...lanes].sort((a, b) => a[0] - b[0]).map(([slot, l]) => {
     const shown = l.list.filter((s) => s.to > from && s.from < to), own = shown.filter((s) => !s.gap);
     return { name: "Slot " + slot, full: "Slot " + slot, no: slot, ids: [], list: shown, n: own.length, gen: own.reduce((a, s) => a + (s.x ? s.x.gen : s.g!.gen), 0),
       ms: workOf(shown, from, to) };
-  }).filter((l) => l.n);
+  }).filter((l) => l.list.length);
 }
 
 /* ── the last run ── */

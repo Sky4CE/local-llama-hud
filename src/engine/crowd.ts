@@ -32,8 +32,10 @@ export function noteCrowd(now: number): void {
 /** Limits that fit together: what each agent may grow to before it is summed up, and what is left for the main
  * chat. An answer comes on top of every one of them. */
 export function crowdLimits(): { each: number; main: number | null } {
-  const { ctx, agents, list } = crowd, down = (v: number, step: number) => Math.floor(v / step) * step, ten = (v: number) => Math.max(10_000, Math.round(v / 10_000) * 10_000), answer = Math.min(8000, ctx * 0.02);
-  if (!agents) return { each: ten(ctx * 0.92 / Math.max(2, list.length) - answer), main: null };
-  const each = Math.min(80_000, down(ctx * 0.6 / agents, 5000));
-  return { each, main: ten(ctx * 0.96 - agents * (each + answer) - answer) };
+  const { ctx, agents, list } = crowd, answer = Math.min(8000, ctx * 0.02), down = (v: number, step: number) => Math.floor(v / step) * step;
+  /* in a small context 10,000 tokens are too much to be rounded away */
+  const small = ctx < 100_000, round = (v: number) => (small ? down(v, 1000) : Math.max(10_000, down(v, 5000)));
+  if (!agents) return { each: round(ctx * 0.92 / Math.max(2, list.length) - answer), main: null };
+  const each = Math.min(80_000, down(ctx * 0.6 / agents, small ? 500 : 5000));
+  return { each, main: round(ctx * 0.96 - agents * (each + answer) - answer) };
 }

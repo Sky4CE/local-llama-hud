@@ -11,10 +11,10 @@ export const HEAT = ["#f2cc2f", "#f2a53a", "#f0803c", "#f85149"] as const;
 export const LEVEL = { bad: "#f85149", warn: "#e0a03a", info: "#8593a5", "": "#8593a5" } as const;
 const AGENTS = ["#00a888", "#e76624", "#9887ef", "#0aac23"], MAIN = "#c9d1d9", SUMMARY = "#7d8795";
 /** 0 = the main chat, 1… = its agents, -1 = some agent, -2 = a summary, -3 = new */
-export const personColor = (no: number): string => (no > 0 ? AGENTS[(no - 1) % AGENTS.length] : no === 0 ? MAIN : SUMMARY);
+export const personColor = (no: number): string => (no > 0 ? AGENTS[(no - 1) % AGENTS.length]! : no === 0 ? MAIN : SUMMARY);
 /** How warm a value is: 0 = fine … 4 = red. */
 export const heatOf = (v: number | null, heat: readonly number[] | null | undefined): number => (v === null || !heat ? 0 : heat.reduce((n, limit) => n + (v >= limit ? 1 : 0), 0));
-export const heatColor = (v: number | null, heat: readonly number[] | null | undefined, calm: string): string => { const n = heatOf(v, heat); return n ? HEAT[n - 1] : calm; };
+export const heatColor = (v: number | null, heat: readonly number[] | null | undefined, calm: string): string => { const n = heatOf(v, heat); return n ? HEAT[n - 1]! : calm; };
 /** The font of the system: San Francisco on a Mac, Segoe on Windows. */
 export const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
 export function alpha(hex: string, a: number): string {

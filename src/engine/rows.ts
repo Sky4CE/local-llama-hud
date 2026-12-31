@@ -1,11 +1,15 @@
 /* The finished requests of 60 days, in the order in which they ended, and what follows from one of them. */
 import { DAY, lowerBound, median, MINUTE, together, type Span } from "../shared/base.ts";
 import { bump } from "./env.ts";
+import { log } from "./logfile.ts";
 import type { Row } from "./types.ts";
 
 export const ROWS_DAYS = 60;
 export const rows: Row[] = [];
-const byTask = new Map<string, Row>();
+const byTask = new Map<string, Map<number | null, Row>>();
+/** What has come in since somebody has looked: the earliest end and the earliest beginning. All of it is new = -Infinity. */
+export const news = { t: -Infinity, from: -Infinity, /** How often everything was replaced: first there is only the last day, then all of it. */ all: 0 };
+export function allIsNew(): void { news.t = news.from = -Infinity; news.all++; }
 /** The longest request so far, ms: how far beyond a window one may have to look for those that ran in it. */
 let longest = 0;
 
@@ -27,10 +31,26 @@ export function rowsDuring(from: number, to: number): Row[] {
   return out;
 }
 /** A request of a certain start of the server, by its number there. */
-export const rowOfTask = (log: string, task: number | null): Row | null => byTask.get(log + "/" + task) ?? null;
+export const rowOfTask = (log: string, task: number | null): Row | null => byTask.get(log)?.get(task) ?? null;
+/** The last of the newest `many` that fits. The search ends there: what is not among them would be looked for in the history of two months. */
+export function newest(many: number, fits: (x: Row) => boolean): Row | undefined {
+  for (let i = rows.length - 1; i >= 0 && i > rows.length - many; i--) if (fits(rows[i]!)) return rows[i];
+  return undefined;
+}
 
+/** Almost all of them were sent with the same settings and to the same start of the server, but from the database each of them brings a copy of its own. */
+const settings: NonNullable<Row["params"]>[] = [];
+let start = "";
+const alike = (a: Record<string, unknown>, b: Record<string, unknown>): boolean => { let n = 0; for (const k in a) { if (a[k] !== b[k]) return false; n++; } for (const _k in b) n--; return n === 0; };
+function share(x: Row): void {
+  if (x.log) { if (x.log === start) x.log = start; else start = x.log; }
+  if (!x.params) return;
+  const own = settings.find((p) => alike(p, x.params!));
+  if (own) x.params = own; else { settings.unshift(x.params); if (settings.length > 12) settings.pop(); }
+}
 function note(x: Row): void {
-  if (x.log) byTask.set(rowKey(x), x);
+  share(x);
+  if (x.log) { const own = byTask.get(x.log); if (own) own.set(x.task, x); else byTask.set(x.log, new Map([[x.task, x]])); }
   longest = Math.max(longest, x.t - startOf(x));
 }
 export function addRow(x: Row): void {
@@ -38,6 +58,8 @@ export function addRow(x: Row): void {
   const i = lowerBound(rows, x.t);
   if (i === rows.length) rows.push(x); else rows.splice(i, 0, x);
   note(x);
+  news.t = Math.min(news.t, x.t);
+  news.from = Math.min(news.from, startOf(x));
   bump("rows");
 }
 export function setRows(list: Row[]): void {
@@ -45,13 +67,15 @@ export function setRows(list: Row[]): void {
   byTask.clear();
   longest = 0;
   for (const x of list.sort((a, b) => a.t - b.t)) { rows.push(x); note(x); }
+  allIsNew();
   bump("rows");
 }
 /** Called now and then, so a page that stays open for weeks does not grow. */
 export function forgetOldRows(now: number): void {
   const n = lowerBound(rows, now - ROWS_DAYS * DAY);
   if (n < 200) return;
-  for (const x of rows.splice(0, n)) byTask.delete(rowKey(x));
+  for (const x of rows.splice(0, n)) if (x.log) byTask.get(x.log)?.delete(x.task);
+  allIsNew();
   bump("rows");
 }
 
@@ -80,12 +104,20 @@ export interface Work {
   /** When the model worked, and the pauses: each by the moment at which it was over, and how many seconds it took. */
   busy: [number, number][]; gaps: { t: number; v: number }[];
 }
-/** Seconds in which the model worked, in however many slots, and the pauses in which only the client did. */
-export function workIn(spans: readonly Span[], from: number, to: number): Work {
+/** They belong to two starts of the server: in between it was off, whatever the client did. */
+export const otherStart = (p: Row, x: Row): boolean => !!p.log && !!x.log && p.log !== x.log;
+/** The moments at which the server was started again, as far as they lie between some requests: in such a pause the client was not at work. */
+export function startsIn(list: readonly Row[]): number[] {
+  const out = log.runs.flatMap((r) => r.start ?? []);
+  for (let i = 1; i < list.length; i++) if (otherStart(list[i - 1]!, list[i]!)) out.push(list[i - 1]!.t);
+  return out;
+}
+/** Seconds in which the model worked, in however many slots, and the pauses in which only the client did. `restarts` = moments in which the server was off. */
+export function workIn(spans: readonly Span[], from: number, to: number, restarts: readonly number[] = []): Work {
   let end: number | null = null, model = 0;
   const gaps: Work["gaps"] = [], busy: Work["busy"] = [];
   for (const [a, b] of [...spans].sort((p, q) => p[0] - q[0])) {
-    if (end !== null && a > end && a - end <= CLIENT_GAP_MS) { const p = Math.max(from, end), q = Math.min(a, to); if (q > p) gaps.push({ t: q, v: (q - p) / 1000 }); }
+    if (end !== null && a > end && a - end <= CLIENT_GAP_MS && !restarts.some((t) => t >= end! && t <= a)) { const p = Math.max(from, end), q = Math.min(a, to); if (q > p) gaps.push({ t: q, v: (q - p) / 1000 }); }
     const start = Math.max(from, end === null ? a : Math.max(a, end)), stop = Math.min(b, to);
     if (stop > start) { model += (stop - start) / 1000; busy.push([start, stop]); }
     end = Math.max(end ?? b, b);
@@ -97,7 +129,8 @@ export function workIn(spans: readonly Span[], from: number, to: number): Work {
  * ended right before and what begins right after have a say. `running` = what has not ended yet. */
 export function workBetween(from: number, to: number, running: readonly Span[] = []): Work {
   const before = rows[lowerBound(rows, from) - 1];
-  return workIn([...(before ? spansOf([before]) : []), ...spansOf(rowsDuring(from, to + CLIENT_GAP_MS)), ...running], from, to);
+  const list = [...(before ? [before] : []), ...rowsDuring(from, to + CLIENT_GAP_MS)];
+  return workIn([...spansOf(list), ...running], from, to, startsIn(list));
 }
 export const spansOf = (list: readonly Row[]): Span[] => list.map((x) => [startOf(x), x.t] as const);
 
@@ -105,11 +138,12 @@ export const spansOf = (list: readonly Row[]): Span[] => list.map((x) => [startO
  * How often the model ran for an answer: every step gives one token plus the guessed ones that fit.
  * tok/s = steps per second × tokens per step; the first depends on the machine, the settings and the size
  * of the context, the second on the text. */
-export function stepsOf(x: Pick<Row, "gen" | "acc" | "steps" | "draft">): number | null {
+export function stepsOf(x: Pick<Row, "gen" | "acc" | "steps" | "draft" | "stopped">): number | null {
   if (!(x.gen > 0)) return null;
   if (x.acc !== undefined && x.acc !== null) return Math.max(1, x.gen - x.acc);
   if (x.steps) return x.steps;
-  return x.draft === null || x.draft === undefined ? x.gen : null;
+  /* of one that was stopped the server does not say how many guesses fit */
+  return (x.draft === null || x.draft === undefined) && !x.stopped ? x.gen : null;
 }
 export const stepRate = (x: Row): number | null => { const n = stepsOf(x); return n ? n / (x.gen / x.tps) : null; };
 /** An answer of fewer tokens says nothing about its steps. */
@@ -140,18 +174,22 @@ export function isSide(x: Row, busySizes: readonly number[]): boolean {
   const big = Math.max(2000, promptOf(x) * 4);
   return rowsIn(x.t - 2 * MINUTE, x.t).some((p) => p !== x && promptOf(p) >= big) || (Date.now() - x.t < MINUTE && busySizes.some((n) => n >= big));
 }
+/** Small ones that were over before the large one beside them had ended, such as the name of a chat whose first answer was still being written. Only that one
+ * tells whose they were. */
+export const sidesOf = (x: Row): Row[] => (x.side ? [] : rowsIn(startOf(x), x.t).filter((p) => p !== x && !p.side && smallRow(p) && promptOf(x) >= Math.max(2000, promptOf(p) * 4)));
 /** The same for requests that were stored before there was this distinction. */
 export function markSides(): void {
   rows.forEach((x, i) => {
     if (x.side || !smallRow(x)) return;
     const big = Math.max(2000, promptOf(x) * 4);
     for (let k = i - 1; k >= 0 && x.t - rows[k]!.t <= 2 * MINUTE; k--) if (promptOf(rows[k]!) >= big) { x.side = true; return; }
+    for (let k = i + 1; k < rows.length && rows[k]!.t < x.t + longest; k++) if (startOf(rows[k]!) <= x.t && promptOf(rows[k]!) >= big) { x.side = true; return; }
   });
 }
-/** Since when the server has been at work without a longer pause. */
-export function activeSince(time: number): number {
-  let from = time;
-  for (let i = lowerBound(rows, time + 1) - 1; i >= 0; i--) {
+/** Since when the server has been at work without a longer pause. What ran at that moment and ended only later belongs to it, and `others`: when what still runs has begun. */
+export function activeSince(time: number, others: readonly number[] = []): number {
+  let from = Math.min(time, ...others);
+  for (let i = lowerBound(rows, time + longest + 1) - 1; i >= 0; i--) {
     if (rows[i]!.t < from - CLIENT_GAP_MS) return from;
     from = Math.min(from, startOf(rows[i]!));
   }

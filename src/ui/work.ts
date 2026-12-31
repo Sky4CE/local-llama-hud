@@ -1,10 +1,10 @@
 /* What was done: the tasks, each with its agents, and the single requests. */
-import { clamp } from "../shared/base.ts";
-import { age, clock, day, dayKey, duration, exact, fmtRate, percent, share, short, when, whole } from "../shared/format.ts";
+import { clamp, DAY } from "../shared/base.ts";
+import { age, clock, day, dayKey, duration, exact, fmtRate, fromTo, percent, share, short, when, whole } from "../shared/format.ts";
 import type { Person, RequestDetail, RequestRow, TaskDetail, TaskRow } from "../shared/protocol.ts";
 import { Seg } from "../shared/protocol.ts";
 import { label, Sheet } from "./canvas.ts";
-import { h, setText, show, svg, type Children } from "./dom.ts";
+import { h, renew, setText, show, svg, type Children } from "./dom.ts";
 import { Grid, type Line } from "./grid.ts";
 import { icon } from "./icons.ts";
 import { detailItems, detailPlot, inspect } from "./inspect.ts";
@@ -39,17 +39,17 @@ function rename(v: TaskRow): void {
   dialog("Name of the task", [input], "Save", () => order({ do: "rename", id: v.id, name: input.value.trim() }));
 }
 function taskLine(v: TaskRow, part: boolean, from: number, to: number): Line {
-  const today = dayKey(Date.now()), date = dayKey(v.start) === today ? "" : day(v.start) + " ", time = date + clock(v.start, false) + "–" + clock(v.last, false), summary = v.who.no === -2, crew = !part && v.agents, [text, tone, hint] = STATE[v.state], every = { gen: v.gen, read: v.read, cached: v.cached };
-  const name = part ? [dot(v.who), v.who.name + (v.sums > 1 ? " ×" + v.sums : ""), h("span", { class: "dim" }, " " + clock(v.start, false) + "–" + clock(v.last, false))] : v.name ? [h("b", null, v.name), h("span", { class: "dim" }, " " + time)] : [time], team = !part && v.team.length > 0, on_ = team && unfolded.has(v.id);
-  const details = [whole(v.gen) + " generated", whole(v.read) + " read", whole(v.cached) + " from the cache", hasMonitor && v.wh ? exact(v.wh) + " Wh" + (prices.power ? ", " + powerCost(v.wh) : "") : "", cloudCost(every) ? cloudCost(every) + " in the cloud" : ""].filter(Boolean).join("\n");
+  const today = dayKey(Date.now()), date = dayKey(v.start) === today ? "" : day(v.start) + " ", /* over one midnight it is clear without the second day, and there is little room */ time = v.last - v.start < DAY ? date + clock(v.start, false) + "–" + clock(v.last, false) : fromTo(v.start, v.last, false), summary = v.who.no === -2, crew = !part && v.agents, [text, tone, hint] = STATE[v.state], every = { gen: v.gen, read: v.read, cached: v.cached };
+  const name = () => part ? [dot(v.who), v.who.name + (v.sums > 1 ? " ×" + v.sums : ""), h("span", { class: "dim" }, " " + clock(v.start, false) + "–" + clock(v.last, false))] : v.name ? [h("b", null, v.name), h("span", { class: "dim" }, " " + time)] : [time], team = !part && v.team.length > 0, on_ = team && unfolded.has(v.id);
+  const details = () => [whole(v.gen) + " generated", whole(v.read) + " read", whole(v.cached) + " from the cache", hasMonitor && v.wh ? exact(v.wh) + " Wh" + (prices.power ? ", " + powerCost(v.wh) : "") : "", cloudCost(every) ? cloudCost(every) + " in the cloud" : ""].filter(Boolean).join("\n");
   return {
     key: (part ? "p" : "t") + v.id, class: "row" + (part ? " part" : "") + (team ? " team" : "") + (team || !summary ? " opens" : "") + (summary ? " quiet" : ""),
-    sign: [v.id, v.name, v.who.name, v.n, v.gen, v.last, v.state, on_, from, to, text || ago(v.last), prices.power?.v, prices.cloud?.in, v.ctx].join("|"),
+    sign: [v.id, v.name, dayKey(v.start) === today, v.who.name, v.n, v.gen, v.last, v.state, on_, from, to, Math.round(v.sec), v.work.reduce((a, q) => a + q, 0).toFixed(1), text || ago(v.last), prices.version, v.ctx].join("|"),
     title: summary ? "Requests in which the client had a long conversation summed up, to go on with the summary" : team ? "Click to list the chat and its agents" : "Click for details",
-    cells: [
-      h("span", { class: "name" }, summary ? name : h("button", { class: "link", title: v.name ? v.name + "\nClick for another name" : "Give it a name", onclick: () => rename(v) }, name), crew ? h("span", { class: "dim" }, ` ${v.agents} agent${v.agents === 1 ? "" : "s"}`) : ""),
+    cells: () => [
+      h("span", { class: "name" }, summary ? name() : h("button", { class: "link", title: v.name ? v.name + "\nClick for another name" : "Give it a name", onclick: () => rename(v) }, name()), crew ? h("span", { class: "dim" }, ` ${v.agents} agent${v.agents === 1 ? "" : "s"}`) : ""),
       h("span", { class: tone || "dim", title: hint || null }, v.state === "nearly" ? share(v.ctx / v.nCtx * 100) + " full" : text || ago(v.last)), workPicture(v, from, to, part ? personColor(v.who.no) : GEN), whole(v.n),
-      h("b", { title: details }, short(total(v))), short(v.gen), short(v.read), percent(v.cached, v.cached + v.read), roomText(v.ctx, v.nCtx, v.packed), duration(v.sec),
+      h("b", { title: details() }, short(total(v))), short(v.gen), short(v.read), percent(v.cached, v.cached + v.read), roomText(v.ctx, v.nCtx, v.packed), duration(v.sec),
     ],
     ...(team ? { click: () => { if (on_) unfolded.delete(v.id); else unfolded.add(v.id); fillTasks(); }, pressed: on_ } : summary ? {} : { open: () => taskDetail(v.id, personColor(v.who.no)) }),
   };
@@ -65,7 +65,7 @@ function fillTasks(): void {
     if (team.length && unfolded.has(v.id)) for (const q of team) lines.push(taskLine(q, true, from, to));
   }
   const s = t.short;
-  if (s) lines.push({ key: "short", class: "quiet", sign: [s.n, s.ids.length, s.gen].join(), title: "One or two small requests each, such as titles and quick questions", cells: [`${s.ids.length} short one${s.ids.length === 1 ? "" : "s"}`, "", "", whole(s.n), short(total(s)), short(s.gen), short(s.read), percent(s.cached, s.cached + s.read), "", duration(s.sec)] });
+  if (s) lines.push({ key: "short", class: "quiet", sign: [s.n, s.ids.length, s.gen].join(), title: "One or two small requests each, such as titles and quick questions", cells: () => [`${s.ids.length} short one${s.ids.length === 1 ? "" : "s"}`, "", "", whole(s.n), short(total(s)), short(s.gen), short(s.read), percent(s.cached, s.cached + s.read), "", duration(s.sec)] });
   tasks.set(lines);
 }
 const talksOf = (key: string): number[] => { const id = Number(key.slice(1)), list = state.tasks?.tasks ?? [], v = key[0] === "t" ? list.find((q) => q.id === id) : key[0] === "p" ? list.flatMap((q) => q.team).find((q) => q.id === id) : undefined; return v ? [...v.ids, ...(key[0] === "t" ? v.team.flatMap((q) => q.ids) : [])] : []; };
@@ -133,15 +133,15 @@ function taskDetail(id: number, tint: string): { node: HTMLElement; gone: () => 
     sheet.later();
   });
   plot.addEventListener("pointerleave", forget);
-  plot.addEventListener("click", (e) => { const q = find(e); if (q?.p.t) { hideTip(); void inspect(q.p.t, e.clientX, e.clientY); } });
+  plot.addEventListener("click", (e) => { const q = find(e); if (q?.p.t) { hideTip(); void inspect(q.p.t, { x: e.clientX, y: e.clientY }); } });
   const again = [linked.changed.on(() => sheet.later()), on.hover.on(() => sheet.later())];
   const load = () => void ask<TaskDetail>({ about: "task", id, width: 900 }).then((a) => {
     d = a;
     if (!a) { info.replaceChildren(h("p", { class: "note" }, "The requests of this task are no longer stored")); plot.remove(); return; }
     sheet.later();
-    info.replaceChildren(h("div", { class: "key" }, Object.entries(KIND).filter(([k]) => a.sums[k] > 0.05).map(([k, [name, color]]) => h("span", null, h("i", { style: `background:${color}` }), `${name} ${duration(a.sums[k])}`)), a.breaks ? h("span", null, `${a.breaks} break${a.breaks === 1 ? "" : "s"}, ${duration(a.breakSec)}`) : null),
+    renew(info, [h("div", { class: "key" }, Object.entries(KIND).filter(([k]) => a.sums[k]! > 0.05).map(([k, [name, color]]) => h("span", null, h("i", { style: `background:${color}` }), `${name} ${duration(a.sums[k]!)}`)), a.breaks ? h("span", null, `${a.breaks} break${a.breaks === 1 ? "" : "s"}, ${duration(a.breakSec)}`) : null),
       h("dl", { class: "items" }, a.items.map(([label, text, hint]) => h("div", { title: hint || null }, h("dt", null, label), h("dd", null, text))),
-        a.jumps.length ? h("div", { title: "The requests that added most to the context: files, results of tools, long messages" }, h("dt", null, "Largest additions"), h("dd", null, a.jumps.map((j, i) => [i ? ", " : "", h("button", { class: "link more", onclick: (e) => void inspect(j.t, e.clientX, e.clientY), onpointerenter: () => pointAt({ t: j.t }), onpointerleave: () => pointAt(null) }, `+${short(j.d)} at ${when(j.t, false)}`)]))) : null), h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => setRange(a.from - 1000, a.to + 1000) }, "Show this time above"), h("button", { class: "ghost", onclick: () => only(id) }, "List its requests")));
+        a.jumps.length ? h("div", { title: "The requests that added most to the context: files, results of tools, long messages" }, h("dt", null, "Largest additions"), h("dd", null, a.jumps.map((j, i) => [i ? ", " : "", h("button", { class: "link more", onclick: (e) => void inspect(j.t, e.currentTarget as HTMLElement), onpointerenter: () => pointAt({ t: j.t }), onpointerleave: () => pointAt(null) }, `+${short(j.d)} at ${when(j.t, false)}`)]))) : null), h("div", { class: "row" }, h("button", { class: "ghost", onclick: () => setRange(a.from - 1000, a.to + 1000) }, "Show this time above"), h("button", { class: "ghost", onclick: () => only(id) }, "List its requests"))]);
   });
   load();
   /* as long as it goes on there is more to tell after every request */
@@ -156,7 +156,7 @@ const requests = new Grid("Requests", "No finished requests in this period"), co
 requests.onSort = (key) => setView({ sort: { key, down: view.sort.key === key ? !view.sort.down : true } });
 requests.onPoint = (key) => pointAt(key && key !== "none" ? { t: Number(key) } : null);
 /** Another period may hold the same requests: then there is no new table, but another name for the time. */
-function tellCount(): void { const t = state.requests; if (t) setText(count, t.count ? `${whole(t.count)} in ${periodName()}${t.rows.length < t.count ? `, first ${t.rows.length} shown` : ""}` : ""); }
+function tellCount(): void { const t = state.requests; if (t) setText(count, t.count ? `${whole(t.count)} in ${periodName()}${t.cut ? `, first ${t.rows.length} shown` : ""}` : ""); }
 function fillRequests(): void {
   const t = state.requests;
   if (!t) return;
@@ -166,8 +166,8 @@ function fillRequests(): void {
   requests.columns([{ key: "t", name: "Time" }, ...(who ? [{ key: "who", name: "Sent by", hint: "The main chat or one of the agents it started. Click a name to list only its requests" }] : []), { key: "tps", name: "tok/s", class: "wide" }, { key: "gen", name: "Written" }, { key: "prompt", name: "Prompt" }, { key: "cached", name: "Cache", hint: "Share of the prompt taken from the cache" }, { key: "ctx", name: "Context", hint: "Size of the conversation after the answer" },
     ...(t.draft ? [{ key: "draft", name: "Guessed", hint: "Share of the tokens guessed ahead that were kept" }] : []), { key: "wait", name: "Reading", hint: "Until the first token" }, { key: "time", name: "Total" }], view.sort);
   requests.set(t.rows.map((x): Line => ({
-    key: String(x.t), class: "row" + (x.side ? " quiet" : ""), sign: [who, x.who?.name, x.tps, view.only, t.draft, Math.round(top), dayKey(x.t) === dayKey(Date.now())].join("|"), title: x.side ? "A small request beside a larger conversation, such as giving the chat a name" : "Click for details", open: () => requestDetail(x),
-    cells: [when(x.t), ...(who ? [x.who ? h("button", { class: "link who" + (view.only === x.who.id ? " on" : ""), onclick: () => only(x.who!.id) }, dot(x.who), x.who.name) : h("span", { class: "dim" }, x.side ? "small" : x.n > 1 ? x.n + " together" : "")] : []),
+    key: String(x.t), class: "row" + (x.side ? " quiet" : ""), sign: [who, x.who?.name, x.who?.no, x.tps, x.slow, x.lost, x.draft, view.only, t.draft, Math.round(top), dayKey(x.t) === dayKey(Date.now())].join("|"), title: x.side ? "A small request beside a larger conversation, such as giving the chat a name" : "Click for details", open: () => requestDetail(x),
+    cells: () => [when(x.t), ...(who ? [x.n > 1 ? h("span", { class: "dim" }, x.n + " together") : x.who ? h("button", { class: "link who" + (view.only === x.who.id ? " on" : ""), onclick: () => only(x.who!.id) }, dot(x.who), x.who.name) : h("span", { class: "dim" }, x.side ? "small" : "")] : []),
       h("span", { class: "speed" + (x.slow ? " warn" : ""), style: `--part:${(x.tps / top).toFixed(3)}`, title: x.slow || null }, x.tps ? fmtRate(x.tps) : "—"), whole(x.gen), whole(x.prompt),
       h("span", { class: x.lost ? "warn" : null, title: x.lost || null }, x.cached === null ? "" : percent(x.cached, x.prompt)), x.ctx ? [short(x.ctx), " ", h("span", { class: "dim" }, roomText(x.ctx, x.nCtx))] : "", ...(t.draft ? [x.draft === null ? "" : Math.round(x.draft) + "%"] : []), duration(x.wait),
       h("span", { class: x.stopped || x.hold > 0.5 ? "warn" : null, title: x.stopped ? (x.stopped === "client" ? "Stopped by the client before the answer was complete" : "Stopped by an error of the server") : x.hold > 0.5 ? `Includes a pause of ${duration(x.hold)}: the shared context was full` : null }, duration(x.sec) + (x.stopped ? " stopped" : ""))],

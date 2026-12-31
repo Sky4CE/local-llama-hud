@@ -2,9 +2,9 @@
  * of it is kept. The chart, its highest and its lowest value are made of these same readings: they never say
  * less than what was to be seen. Where there are none, because the page was closed or a request was over too
  * soon, the log fills in: it tells every three seconds how far a request has come. */
-import { lowerBound, MINUTE } from "../shared/base.ts";
+import { lowerBound, MINUTE, type Span } from "../shared/base.ts";
 import { pollEvery } from "./env.ts";
-import { knownUntil, LEAST_MS, liveTable, watched, type Watched } from "./live.ts";
+import { knownUntil, LEAST_MS, liveTable, watch, watched, type Watched } from "./live.ts";
 import { log } from "./logfile.ts";
 import { partsOf, rows, rowsDuring, SPEAKS, speedParts, startOf, type Part, type SpeedKind } from "./rows.ts";
 import { runningWork, speedSoFar, type Running } from "./work.ts";
@@ -28,7 +28,8 @@ function sumUp(steps: Step[]): Sum {
   let v = 0, n = 0;
   for (let i = 0; i < steps.length; i++) {
     const [at, dv, dn] = steps[i]!, next = steps[i + 1];
-    v = (n += dn) ? v + dv : 0;
+    n += dn;
+    v = n ? v + dv : 0;
     if (!n || !next || next[0] - at < 0.5) continue;
     list.push({ a: at, b: next[0], v, n });
     tok.push(tok[tok.length - 1]! + v * (next[0] - at) / 1000);
@@ -55,7 +56,7 @@ function* piecesOf(x: Row, kind: SpeedKind): Generator<[number, number, number]>
 export function speedOf(kind: SpeedKind, from: number, to: number): Speed {
   const all: Row[] = [];
   for (let i = lowerBound(rows, from); i < rows.length && rows[i]!.t <= to + 60 * MINUTE; i++) if (startOf(rows[i]!) < to) all.push(rows[i]!);
-  const told = all.filter(SPEAKS[kind]), list = told.length ? told : all, work = isLong(from, to) ? [] : runningBy(to);
+  const told = all.filter(SPEAKS[kind]), list = told.length ? told : all, work = runningBy(to);
   const key = [kind, from, to, list.length, list[list.length - 1]?.t, ...work.map((g) => g.to)].join(), old = speeds.find((s) => s.key === key);
   if (old) return old;
   const steps: Step[] = [], add = (a: number, b: number, v: number) => { a = Math.max(a, from); b = Math.min(b, to); if (b > a && v >= 0) steps.push([a, v, 1], [b, -v, -1]); };
@@ -78,16 +79,23 @@ function stretchAt(s: Sum, time: number): number {
   while (lo < hi) { const m = (lo + hi) >> 1; if (s.list[m]!.a <= time) lo = m + 1; else hi = m; }
   return lo - 1;
 }
+/** What was generated up to a moment, and the ms that it took. */
+function upTo(s: Sum, time: number): [tokens: number, ms: number] {
+  const i = stretchAt(s, time), p = s.list[i];
+  if (!p) return [0, 0];
+  const ms = Math.min(time, p.b) - p.a;
+  return [s.tok[i]! + p.v * ms / 1000, s.busy[i]! + ms];
+}
 /** Average speed while anything was generated between two moments, or null. */
 export function speedBetween(s: Sum, a: number, b: number): number | null {
-  const upTo = (time: number): [number, number] => {
-    const i = stretchAt(s, time), p = s.list[i];
-    if (!p) return [0, 0];
-    const ms = Math.min(time, p.b) - p.a;
-    return [s.tok[i]! + p.v * ms / 1000, s.busy[i]! + ms];
-  };
-  const [t1, b1] = upTo(a), [t2, b2] = upTo(b);
+  const [t1, b1] = upTo(s, a), [t2, b2] = upTo(s, b);
   return b2 - b1 > 0.5 ? (t2 - t1) / (b2 - b1) * 1000 : null;
+}
+/** The same over several stretches together that do not lie over each other. */
+export function speedOver(s: Sum, spans: readonly Span[]): number | null {
+  let tokens = 0, ms = 0;
+  for (const [a, b] of spans) { const [t1, b1] = upTo(s, a), [t2, b2] = upTo(s, b); tokens += t2 - t1; ms += b2 - b1; }
+  return ms > 0.5 ? tokens / ms * 1000 : null;
 }
 const speedAt = (s: Sum, time: number): number => speedBetween(s, time - CURVE_MS / 2, time + CURVE_MS / 2) ?? 0;
 /** When anything was generated (or read); pauses up to `join` ms belong to it. */
@@ -183,8 +191,8 @@ function fillIn(kind: SpeedKind, a: number, b: number): Reading_[] {
 function fromMarks(g: Running, kind: SpeedKind): [number, number, number][] {
   const parts = g.parts.filter((p) => p.kind === kind), start = g.run?.start ?? null, marks = g.open && start !== null ? g.open.marks[kind] : [], all = kind === "gen" ? g.gen : g.read;
   if (!parts.length) return [];
-  const out: [number, number, number][] = [], end = parts[parts.length - 1]!.to;
-  let a = parts[0]!.from, n = 0;
+  const out: [number, number, number][] = [], over = parts[parts.length - 1]!.to, end = Math.min(over, watch.slotsAt);
+  let a = parts[0]!.from, n = kind === "gen" ? g.gen0 : g.read0;
   const piece = (time: number, m: number) => {
     const own = parts.map((p) => [Math.max(a, p.from), Math.min(time, p.to)] as const).filter(([p, q]) => q > p), ms = own.reduce((k, [p, q]) => k + q - p, 0);
     if (ms < 500 || m < n) return;                                             /* too short to tell anything: it goes with the next one */
@@ -193,7 +201,7 @@ function fromMarks(g: Running, kind: SpeedKind): [number, number, number][] {
     n = m;
   };
   for (let i = 0; i < marks.length; i += 2) if (start! + marks[i]! < end - 700) piece(start! + marks[i]!, marks[i + 1]!);
-  if (out.length) piece(end, all);
+  if (out.length) { piece(end, all); out[out.length - 1]![1] = Math.max(out[out.length - 1]![1], over); }
   const flat = speedSoFar(g, kind)[0]?.[2] ?? 0;
   return out.length ? out : parts.map((p) => [p.from, p.to, flat]);
 }
@@ -205,14 +213,13 @@ export function speedFacts(kind: SpeedKind, from: number, to: number): SpeedFact
   const s = speedOf(kind, from, to), avg = speedBetween(s, from, to);
   if (avg === null) return null;
   const r = speedRecord(kind, from, to), list = s.rows.filter((x) => x.t <= to);
-  let tokens = 0, seconds = 0, top = Math.max(r.hi, avg);
+  const many = s.list.reduce((a, p) => a + (p.b - p.a) * p.n, 0) / s.busy[s.list.length]!;
+  let top = Math.max(r.hi, avg);
   for (const x of list) {
     const [n, sec] = speedParts(x, kind);
-    tokens += n;
-    seconds += sec;
-    if (sec > 0 && startOf(x) >= from) top = Math.max(top, n / sec);            /* all together were at least as fast as one of them */
+    if (sec > 0 && n > 1 && startOf(x) >= from) top = Math.max(top, n / sec);   /* all together were at least as fast as one of them. The first token takes no time */
   }
-  return { avg, hi: top, lo: Math.min(r.lo, avg), n: list.length, per: seconds > 0 ? tokens / seconds : avg, many: s.list.reduce((a, p) => a + (p.b - p.a) * p.n, 0) / s.busy[s.list.length]! };
+  return { avg, hi: top, lo: Math.min(r.lo, avg), n: list.length, per: avg / many, many };
 }
 
 /* ── the curve ── */

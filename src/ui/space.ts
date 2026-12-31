@@ -37,8 +37,10 @@ export class Camera {
     const turn = (now: number) => {
       /* where it goes to is asked every time: only the first picture tells how wide the chart is */
       const p = clamp((now - start) / 650, 0, 1), e = 1 - (1 - p) ** 3, { home } = this;
-      if (p < 1) { this.yaw = yaw + Math.atan2(Math.sin(home.yaw - yaw), Math.cos(home.yaw - yaw)) * e; this.pitch = pitch + (home.pitch - pitch) * e; this.part = part + (1 - part) * e; this.turning = requestAnimationFrame(turn); } else Object.assign(this, home, { part: 1 });
+      if (p < 1) { this.yaw = yaw + Math.atan2(Math.sin(home.yaw - yaw), Math.cos(home.yaw - yaw)) * e; this.pitch = pitch + (home.pitch - pitch) * e; this.part = part + (1 - part) * e; } else Object.assign(this, home, { part: 1 });
       this.draw();
+      /* only now: the next turn has to come after this picture, else every second one would be lost */
+      if (p < 1) this.turning = requestAnimationFrame(turn);
     };
     this.turning = requestAnimationFrame(turn);
   }
@@ -141,7 +143,7 @@ export class Texts {
   constructor(readonly ctx: Ctx, private readonly w: number, private readonly h: number) { ctx.font = "10.5px " + FONT; ctx.textAlign = "left"; }
   /** A name beside a point, on the first of these sides that has room for it, a little higher or lower if need be. Returns which one it was, -1 = none. */
   name(text: string, x: number, y: number, color: string, r: number, sides: readonly number[] = [0, 1, 2, 3], more = ""): number {
-    for (const k of sides) { const [dx, dy] = SIDES[k]; for (const off of [0, -5, 5, -9, 9]) if (this.put(text, x + (dx ? 0 : off * 2), y + (dx ? off : 0), color, dx, dy, r, { edge: true, more })) return k; }
+    for (const k of sides) { const [dx, dy] = SIDES[k]!; for (const off of [0, -5, 5, -9, 9]) if (this.put(text, x + (dx ? 0 : off * 2), y + (dx ? off : 0), color, dx, dy, r, { edge: true, more })) return k; }
     return -1;
   }
   /** A figure on top of something. */
@@ -303,7 +305,7 @@ export function handle(node: HTMLElement, cam: Camera, quick: () => boolean, on:
   let last: { x: number; y: number; moved: number } | null = null, late = 0;
   const at = (e: PointerEvent): [number, number] => { const box = node.getBoundingClientRect(), k = zoomOf(node); return [(e.clientX - box.left) / k, (e.clientY - box.top) / k]; };
   /* with Ctrl it is a right click on a Mac */
-  node.addEventListener("pointerdown", (e) => { if (!e.button && !e.ctrlKey) { last = { x: e.clientX, y: e.clientY, moved: 0 }; if (cam.on) node.setPointerCapture(e.pointerId); } });
+  node.addEventListener("pointerdown", (e) => { if (!e.isPrimary) { last = null; return; } if (!e.button && !e.ctrlKey) { last = { x: e.clientX, y: e.clientY, moved: 0 }; if (cam.on) node.setPointerCapture(e.pointerId); } });
   node.addEventListener("pointermove", (e) => {
     /* let go where the page could not hear it, such as in a menu of the system */
     if (last && !e.buttons) last = null;

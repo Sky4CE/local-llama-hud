@@ -8,23 +8,28 @@ import { recall, remember, Signal } from "./dom.ts";
 /* ── the address of the page ── */
 const query = new URLSearchParams(location.search);
 export const POLLS = [250, 500, 1000, 2000, 5000];
-/** Only http and https; anything else would fail much later and nobody would know why. */
+/** Only http and https; anything else would fail much later and nobody would know why. What clients of the server have at the end of its address, /v1, is no part of it,
+ * nor is the page of LibreHardwareMonitor itself. */
 function address(raw: string | null, bare = false): string | null {
   const text = (raw ?? "").trim();
   if (!text) return null;
   try {
     const u = new URL(bare && !/^[a-z]+:\/\//i.test(text) ? "http://" + text : text, location.href);
-    return /^https?:$/.test(u.protocol) && u.hostname ? u.origin + (bare ? "" : u.pathname.replace(/\/+$/, "")) : null;
+    return /^https?:$/.test(u.protocol) && u.hostname ? u.origin + u.pathname.replace(bare ? /\/[\w-]+\.(html|json)$/ : /\/v1\/*$/, "").replace(/\/+$/, "") : null;
   } catch { return null; }
 }
 const given = address(query.get("server")), own = /^https?:$/.test(location.protocol) ? location.origin : null, wantedPoll = Number(query.get("poll"));
+/** A + in the key is one: many keys have it, and here it would mean a space. A header carries bytes, so other letters go as the server has them. */
+const key = String.fromCharCode(...new TextEncoder().encode(new URLSearchParams(location.hash.slice(1).replace(/\+/g, "%2B")).get("key") ?? ""));
 /** Without the key, which is only in the part of the address that a browser never sends. */
 export const params: Params = {
-  server: given ?? own ?? "", key: new URLSearchParams(location.hash.slice(1)).get("key") ?? "", monitor: address(query.get("monitor"), true), log: query.has("log") ? query.get("log")! : null,
+  server: given ?? own ?? "", key, monitor: address(query.get("monitor"), true), log: query.has("log") ? query.get("log")! : null,
   poll: wantedPoll ? clamp(Math.round(wantedPoll), 200, 60_000) : POLLS.includes(Number(recall("local-llama-hud-poll"))) ? Number(recall("local-llama-hud-poll")) : 1000, bases: [],
 };
 params.bases = [...(own ? [location.href] : []), params.server + "/"];
 export const badMonitor = !!query.get("monitor")?.trim() && !params.monitor, badServer = !!query.get("server")?.trim() && !given;
+/** The engine reads the log only from the llama-server, or from where the page is. */
+export const strangeLog = !!params.server && !!params.log && !params.bases.some((b) => { try { const { origin } = new URL(params.log!, b); return params.bases.some((q) => new URL(q).origin === origin); } catch { return false; } });
 export const hasMonitor = params.monitor !== null, firstPrompt = query.get("prompt") ?? "";
 /** The page was opened on the computer whose graphics card runs the model. */
 export const onServer = /^(localhost|127\.|\[::1\])/.test(params.server.replace(/^https?:\/\//, ""));
@@ -51,34 +56,39 @@ export function ask<T extends Answer>(question: Question): Promise<T | null> {
   return new Promise((ok) => { waiting.set(++asked, ok as (a: Answer) => void); send({ type: "ask", id: asked, question }); });
 }
 /** What comes within one picture of the screen is shown together: every change of its own would cost a whole one. */
-const fresh = new Set<"hardware" | "frame" | "live">();
-let planned = 0, held = 0;
+const fresh = new Set<"hardware" | "frame" | "live">(), tables = new Set<Table["name"]>();
+let planned = 0, held = 0, holds = 0;
 function tellAll(): void {
   planned = 0;
   clearTimeout(held);
   held = 0;
+  for (const name of tables) { tables.delete(name); on.table.tell(name); }
   if (fresh.delete("hardware")) on.hardware.tell(state.hardware!);
   if (fresh.delete("frame")) on.frame.tell(state.frame!);
   if (fresh.delete("live")) on.live.tell(state.live!);
   if (!document.hidden) drawAll();
 }
-function plan(what: "hardware" | "frame" | "live"): void {
-  fresh.add(what);
+/** `wait`: something that belongs into the same picture is on its way, and comes within so many ms. */
+function plan(wait = 0): void {
   if (document.hidden) { tellAll(); return; }
-  if (planned) return;
-  /* the sensors wait for the next look at the server, which is never far */
-  if (what === "hardware") held ||= window.setTimeout(() => { held = 0; if (fresh.size && !planned) planned = requestAnimationFrame(tellAll); }, 300); else planned = requestAnimationFrame(tellAll);
+  if (planned || (held && wait >= holds)) return;
+  clearTimeout(held);
+  held = 0;
+  if (wait) { holds = wait; held = window.setTimeout(() => { held = 0; planned ||= requestAnimationFrame(tellAll); }, wait); } else planned = requestAnimationFrame(tellAll);
 }
 function receive(m: FromEngine): void {
   switch (m.type) {
-    case "live": state.live = m; renewClaim(); plan("live"); break;
-    case "frame": state.frame = m; plan("frame"); if (m.view === awaited) { awaited = ""; if (owed) tellView(); } break;
-    case "hardware": state.hardware = m; plan("hardware"); break;
+    case "live": state.live = m; renewClaim(); fresh.add("live"); plan(); break;
+    /* what the slots do follows as soon as the engine has done the tables; only the answer to a choice does not wait for it */
+    case "frame": state.frame = m; fresh.add("frame"); plan(m.view === awaited ? 0 : 50); if (m.view === awaited) { awaited = ""; if (owed) tellView(); } break;
+    /* the sensors wait for the next look at the server, which is never far */
+    case "hardware": state.hardware = m; fresh.add("hardware"); plan(300); break;
     case "table": {
       const t = m.table;
       if (t.name === "tasks") state.tasks = t; else if (t.name === "requests") state.requests = t; else if (t.name === "days") state.days = t.days; else if (t.name === "settings") state.settings = t.rows;
       else if (t.name === "events") state.events = t; else if (t.name === "advice") state.advice = t.list; else if (t.name === "activity") state.activity = t.activity; else if (t.name === "slots") state.slots = t; else state.server = t.info;
-      on.table.tell(t.name);
+      tables.add(t.name);
+      plan(50);
       break;
     }
     case "save": remember(m.key, m.value); break;
@@ -91,22 +101,52 @@ function receive(m: FromEngine): void {
 }
 
 /* ── one tab counts ──
- * With several tabs open only one of them writes down what it sees. */
+ * With several tabs open only one of them writes down what it sees. Which one a lock of the browser says: it stays with its tab while the computer sleeps, and is free
+ * as soon as that is closed or dies. The claim in localStorage is for pages that get no locks (those that come over http) and for a tab with an older version of this page. */
 const tab = Math.random().toString(36).slice(2), CLAIM = "local-llama-hud-stats|" + params.server + "|writer";
-let writer = false, claimedAt = 0;
+let writer = false, claimedAt = 0, locks = (navigator as { locks?: LockManager }).locks, letGo: (() => void) | null = null, waits = false;
+/** Asks for the lock: at once or not at all, or for as long as it takes. True = it is ours, until `letGo`. */
+function lock(how: LockOptions): Promise<boolean> {
+  return new Promise((ok) => {
+    if (!locks) { ok(false); return; }
+    locks.request(CLAIM, how, (got) => {
+      const own = !!got && !state.paused;                         /* nobody counts on a paused page */
+      ok(own);
+      return own ? new Promise<void>((free) => { letGo = () => { letGo = null; free(); }; }) : undefined;
+    }).catch(() => { locks = undefined; ok(false); });
+  });
+}
+async function hold(): Promise<void> {
+  if (!locks || letGo || waits || await lock({ ifAvailable: true })) return;
+  waits = true;
+  void lock({}).then((own) => {
+    waits = false;
+    /* what the other one has written down last comes a moment later */
+    if (own) setTimeout(() => { claimedAt = 0; renewClaim(); }, 1000);
+  });
+}
 function claim(): boolean {
+  if (locks && !letGo) return false;
   const now = Date.now();
   let c: { id: string; t: number } | null = null;
   try { c = JSON.parse(recall(CLAIM) ?? "null"); } catch { /* nobody's */ }
   if (c && c.id !== tab && now - c.t < 15_000) return false;
   claimedAt = now;
-  return remember(CLAIM, JSON.stringify({ id: tab, t: now })) && (recall(CLAIM) ?? "").includes(tab);
+  /* where nothing can be kept nobody else has it either */
+  return !remember(CLAIM, JSON.stringify({ id: tab, t: now })) || (recall(CLAIM) ?? "").includes(tab);
 }
+function setWriter(on_: boolean): void { if (on_ !== writer) { writer = on_; send({ type: "set", writer }); } }
 function renewClaim(): void {
-  if (Date.now() - claimedAt < (writer ? 4000 : 2000)) return;
+  if (state.paused || Date.now() - claimedAt < (writer ? 4000 : 2000)) return;
   claimedAt = Date.now();
-  const now = claim();
-  if (now !== writer) { writer = now; send({ type: "set", writer }); }
+  setWriter(claim());
+}
+/** Another tab may count now. */
+function giveUp(): void {
+  if (writer) remember(CLAIM, null);
+  setWriter(false);
+  claimedAt = 0;
+  letGo?.();
 }
 
 /* ── what is to be shown ── */
@@ -124,7 +164,7 @@ function tellView(): void {
   clearTimeout(owed);
   owed = 0;
   awaited = choice();
-  send({ type: "view", view });
+  send({ type: "view", view: { ...view } });                       /* a copy, also where the engine runs in the page: it looks for what has changed */
   on.view.tell();
 }
 /** `soon`: it may wait for the picture of the change before. The wheel turns faster than a long period is worked out. */
@@ -162,12 +202,12 @@ function wanted(behind: number): { from: number; to: number; end: number } | nul
   return { from: now - (r ? r.to - r.from : Number(view.period) * 1000), to: now, end: now };
 }
 /** To another stretch, step by step. What ends at the present goes on with it, and what is then as long as the period is the period again. */
-function go(from: number, to: number, was: number, end: number): void {
+function go(from: number, to: number, was: number, end: number, on_ = false): void {
   const now = present(), len = to - from, own = view.period === "run" ? 0 : view.period * 1000, off = Math.abs(len - own);
   /* nothing is older than 60 days: there it stops, and stays as long as it is */
   to = Math.max(from, now - 60 * DAY) + len;
-  /* on the way out a few pixels before the present are the present: while one looked at something it has gone on */
-  if (to < end - Math.max(50, len > was ? Math.max(Math.min(1500, len * 0.03), len * 0.005) : 0)) { setView({ range: { from: Math.round(to - len), to: Math.round(to) } }, true); return; }
+  /* on the way out, and on the way back to it, a few pixels before the present are the present: while one looked at something it has gone on */
+  if (to < end - Math.max(50, on_ ? len * 0.03 : len > was ? Math.max(Math.min(1500, len * 0.03), len * 0.005) : 0)) { setView({ range: { from: Math.round(to - len), to: Math.round(to) } }, true); return; }
   /* as many steps back as there were: only what was rounded is still between them */
   if (own && (off < 1 || (view.range && ((was - own) * (len - own) <= 0 || off < Math.min(own * 0.005, Math.abs(was - own)))))) { setView({ range: null }, true); return; }
   setView({ range: { from: Math.round(now - len), to: Math.round(now), live: true } }, true);
@@ -183,7 +223,7 @@ export function zoomTime(factor: number, around = 0.5, behind = 0): void {
 /** Back (below 0) or on, by a share of what is shown. After the present there is nothing. */
 export function panTime(by: number, behind = 0): void {
   const b = wanted(behind);
-  if (b && (by < 0 || b.to < b.end - 500)) go(b.from + by * (b.to - b.from), b.to + by * (b.to - b.from), b.to - b.from, b.end);
+  if (b && (by < 0 || b.to < b.end - 500)) go(b.from + by * (b.to - b.from), b.to + by * (b.to - b.from), b.to - b.from, b.end, by > 0);
 }
 /** One turn of the wheel in pixels: some browsers count lines or pages. */
 const pixels = (e: WheelEvent): [x: number, y: number] => { const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1; return [e.deltaX * k, e.deltaY * k]; };
@@ -203,7 +243,7 @@ export function turned(e: WheelEvent, around: number, width: number, alone: bool
 }
 export const only = (id: Id | null): void => setView({ only: view.only === id ? null : id });
 export const setPoll = (ms: number): void => { params.poll = ms; remember("local-llama-hud-poll", String(ms)); send({ type: "set", poll: ms }); };
-export const setPaused = (on_: boolean): void => { if (on_) stopped = Math.min(Date.now(), state.frame?.live ? state.frame.to : Infinity); state.paused = on_; send({ type: "set", paused: on_ }); on.pause.tell(); };
+export const setPaused = (on_: boolean): void => { if (on_) stopped = Math.min(Date.now(), state.frame?.live ? state.frame.to : Infinity); state.paused = on_; send({ type: "set", paused: on_ }); on.pause.tell(); if (on_) setTimeout(() => { if (state.paused) giveUp(); }, 1500); else void hold().then(() => { claimedAt = 0; renewClaim(); }); };
 
 /* ── the moment under the pointer, on every chart at once ── */
 export const hover = {
@@ -245,7 +285,8 @@ export function togglePin(t: number, near: number, what: string, text: string): 
 }
 
 /* ── start ── */
-export function connect(source: string): void {
+export async function connect(source: string): Promise<void> {
+  await hold();
   const store: [string, string][] = [];
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i)!; if (k.startsWith("local-llama-hud-")) store.push([k, localStorage.getItem(k)!]); } } catch { /* private mode: nothing is kept */ }
   writer = claim();
@@ -263,7 +304,7 @@ export function connect(source: string): void {
     s.textContent = source;
     document.head.append(s);
     send = (m) => port.receive?.(m);
-    send({ ...start, view });
+    send({ ...start, view: { ...view } });
   };
   try {
     worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })), { name: "engine" });
@@ -283,10 +324,8 @@ export function connect(source: string): void {
   });
   window.addEventListener("pagehide", () => {
     send({ type: "flush" });
-    if (writer) remember(CLAIM, null);
-    writer = false;
-    claimedAt = 0;
+    giveUp();
   });
   /* back from the browser's cache */
-  window.addEventListener("pageshow", (e) => { if (e.persisted) renewClaim(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) void hold().then(renewClaim); });
 }

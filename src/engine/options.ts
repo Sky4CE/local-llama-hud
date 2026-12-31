@@ -12,6 +12,12 @@ const NAMES: Record<string, string> = {
 };
 /** They say nothing about speed, or are nobody's business. */
 const LEFT_OUT = new Set(["api-key", "api-key-file", "path", "log-file", "host", "port", "alias", "metrics", "slots", "props", "hf-token", "hft"]);
+/** Those of them that stand alone. What follows any other goes with it, also a key that begins with a dash. */
+const ALONE = new Set(["metrics", "slots", "props"]);
+/** The server takes --api_key for --api-key. */
+const nameOf = (word: string): string => { const own = word.replace(/_/g, "-"); return NAMES[own] ?? own; };
+/** Not to be shown, nor kept. */
+export const isPrivate = (option: string): boolean => LEFT_OUT.has(nameOf(option));
 export type Options = Record<string, string>;
 
 export function readOptions(text: string): Options | null {
@@ -29,8 +35,10 @@ export function readOptions(text: string): Options | null {
   for (let i = 1; i < words.length; i++) {
     const m = /^--?([a-z][\w-]*)$/i.exec(words[i]!);
     if (!m) continue;
-    const name = NAMES[m[1]!] ?? m[1]!, next = words[i + 1], value = next !== undefined && !/^--?[a-z]/i.test(next) ? words[++i]! : "on";
-    if (!LEFT_OUT.has(name)) out[name] = out[name] ? out[name] + ", " + value : value;
+    const name = nameOf(m[1]!), next = words[i + 1];
+    if (LEFT_OUT.has(name)) { if (!ALONE.has(name)) i++; continue; }
+    const value = next !== undefined && !/^--?[a-z]/i.test(next) ? words[++i]! : "on";
+    out[name] = out[name] ? out[name] + ", " + value : value;
   }
   return Object.keys(out).length ? out : null;
 }

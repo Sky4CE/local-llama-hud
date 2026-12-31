@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { contextIn, fullestIn } from "../src/engine/context.ts";
+import { crowd, crowdLimits } from "../src/engine/crowd.ts";
 import { blankRun, log, parseLine } from "../src/engine/logfile.ts";
 import { follow } from "../src/engine/logfollow.ts";
 import { rows, setRows } from "../src/engine/rows.ts";
@@ -81,5 +82,14 @@ describe("what the slots hold", () => {
     setRows([row(193786, 2, ms(211, 54.493), 194_858, 2_000, 3_050, 18.4), row(195002, 3, ms(212, 31.9), 204_339, 5_091, 7_443, 36.2)]);
     const from = START + ms(211, 30), to = START + ms(212, 40);
     expect(contextIn(from, to, 700, to + 3_600_000)!.most).toBe(194_858 + 204_339);
+  });
+});
+
+/* "4 chats fit in together if the client sums each of them up at …", with a command to be copied. An answer comes on top of every limit */
+describe("what is advised when the context is full", () => {
+  it.each([8192, 16_384, 32_768, 65_536, 131_072, 409_600])("fits into one of %s tokens", (ctx) => {
+    const answer = Math.min(8000, ctx * 0.02), several = (n: number) => Array.from({ length: n }, (_, id) => ({ id, name: "x", no: id, size: 1 }));
+    for (const chats of [2, 3, 4]) { Object.assign(crowd, { ctx, agents: 0, list: several(chats) }); const { each } = crowdLimits(); expect(each).toBeGreaterThan(ctx * 0.1); expect(chats * (each + answer)).toBeLessThanOrEqual(ctx); }
+    for (const agents of [1, 2, 3, 4]) { Object.assign(crowd, { ctx, agents, list: several(agents + 1) }); const { each, main } = crowdLimits(); expect(Math.min(each, main!)).toBeGreaterThan(ctx * 0.1); expect(main! + agents * (each + answer) + answer).toBeLessThanOrEqual(ctx * 1.02); }
   });
 });
