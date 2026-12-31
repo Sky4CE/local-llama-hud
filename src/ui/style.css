@@ -97,7 +97,8 @@ main.with-rail { grid-template-columns: minmax(0, 1fr) var(--rail); }
 .change { margin-left: 7px; font-size: 11px; font-weight: 600; } .change.up { color: var(--good); } .change.down { color: var(--bad); }
 .strip-end { flex: 0 99999 auto; min-width: min-content; margin-left: auto; display: flex; align-items: flex-start; gap: 12px; padding-top: 2px; }
 .figure { cursor: pointer; } .figure:hover .label { color: var(--text); }
-.lane-key { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 1px 12px; max-width: 330px; padding-top: 1px; font-size: 10.5px; color: var(--mute); white-space: nowrap; } .lane-key span { display: flex; align-items: center; gap: 5px; } .lane-key i { width: 13px; height: 7px; border-radius: 1.5px; }
+/* three rows are as high as the figures beside them: with one more all that is below would jump whenever a mark comes or goes */
+.lane-key { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 1px 12px; max-width: 330px; max-height: 48px; overflow-y: clip; padding-top: 1px; font-size: 10.5px; color: var(--mute); white-space: nowrap; } .lane-key span { display: flex; align-items: center; gap: 5px; } .lane-key i { width: 13px; height: 7px; border-radius: 1.5px; }
 .lane-key .read { background: color-mix(in srgb, var(--read) 65%, transparent); } .lane-key .gen { background: linear-gradient(#c9d1d94d 40%, #c9d1d9 40%); } .lane-key .hold { background: color-mix(in srgb, var(--warn) 65%, transparent); } .lane-key .queue { height: 3px; background: var(--warn); } .lane-key .agents, .lane-key .tools { height: 0; border-top: 1.5px dashed #7f8ea1; border-radius: 0; } .lane-key .tools { border-top-style: solid; border-color: #5d6b7d; }
 @container hud (max-width: 1150px) { .lane-key { display: none; } }
 @container hud (min-width: 1240px) { .lane-key:not(:has(+ .live-chip:not([hidden]))) { max-width: 440px; } }
@@ -273,3 +274,14 @@ dialog { background: #131b25; color: var(--text); border: 1px solid var(--edge);
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
 ::view-transition-group(morph) { animation-duration: .24s; animation-timing-function: cubic-bezier(.3, 0, .1, 1); } ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .16s; }
+/* ── the stage in three sides ── */
+.cube { padding: 1px 7px; } @container hud (max-width: 1000px) { .cube { padding: 1px 3px; } .cube span, .live-chip svg { display: none; } .strip-end { gap: 4px; } } @media (max-width: 400px) { .figure:nth-child(3) .unit { display: none; } }
+@container hud (min-width: 900px) and (max-width: 1150px) { .lane-key.solid { display: flex; max-width: 130px; } .lane-key.solid em { display: none; } .lane-key.solid span:not(:has(.gen, .deep)) { display: none; } .figures:has(.lane-key.solid) .figure { padding-right: 11px; } .figures:has(.lane-key.solid) .figure + .figure { padding-left: 10px; } .figures:has(.lane-key.solid) .cube span { display: none; } }
+/* four rows in the height of three: else marks would be cut off when somebody has waited, or beside "Back to live" */
+@container hud (min-width: 1150.1px) and (max-width: 1399px) { .lane-key { line-height: 12px; max-height: 52px; } .lane-key.solid { column-gap: 9px; } .lane-key.solid em { display: none; } }
+/* beside "Back to live" the button takes no room that the figures and the key had before there was one */
+@container hud (min-width: 1000px) and (max-width: 1399px) { .strip-end:has(.live-chip:not([hidden])) { gap: 6px; } .strip-end:has(.live-chip:not([hidden])) .cube { padding: 1px 3px; } .strip-end:has(.live-chip:not([hidden])) :is(.cube span, .live-chip svg) { display: none; } }
+.lane-key.small { display: none; position: absolute; left: 7px; right: 7px; top: 0; max-width: none; justify-content: flex-start; pointer-events: none; text-shadow: 0 0 3px var(--panel), 0 0 3px var(--panel), 0 0 3px var(--panel); } @container hud (max-width: 899px) { .lane-key.small { display: flex; } } @container hud (max-width: 560px) { .lane-key.small em { display: none; } }
+.lane-key .rest { background: #c9d1d940; } .lane-key em { font-style: normal; margin-right: -5px; white-space: pre; } .lane-key .deep { transform: skewX(-28deg); background: repeating-linear-gradient(#e8edf4 0 1px, #c9d1d966 1px 3px); }
+.spot.top b { position: absolute; font-style: normal; left: 11px; top: -4px; font-size: 10.5px; line-height: 16px; color: var(--text); text-shadow: 0 0 3px var(--panel), 0 0 3px var(--panel), 0 0 3px var(--panel); } .spot.top.left b { left: auto; right: 11px; }
+.head.own { width: 6px; height: 6px; top: -3px; left: -4px; background: #fff; box-shadow: 0 0 4px 1.5px var(--own), 0 0 13px 4px color-mix(in srgb, var(--own) 60%, transparent); }

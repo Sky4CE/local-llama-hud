@@ -33,6 +33,9 @@ const address = (port: number, more = ""): string => `${new URL("file://" + FILE
 /** Opened, and there is something to be seen. */
 async function open(port: number, o: Parameters<Chrome["open"]>[1] = {}, more = ""): Promise<Page> { const page = await chrome.open(address(port, more), o); await page.until("globalThis.hud?.state.frame && hud.state.requests && hud.state.slots"); return page; }
 
+/** While one thing turns into another one nothing hears the mouse, and a slow computer takes its time for that. */
+const still = (page: Page): Promise<void> => page.until("!document.documentElement.matches(':active-view-transition')");
+
 /* ── what has to be so ── */
 /** The sums of the requests that the page has, against the lines of the log about the very same ones. */
 async function figures(page: Page, port: number): Promise<void> {
@@ -44,21 +47,26 @@ async function figures(page: Page, port: number): Promise<void> {
   must(rows.length > 20 && other.length === 0, `${rows.length} requests have the figures of the log: ${sum(rows.map(([, g]) => g))} tokens written, ${sum(rows.map(([, , r]) => r))} read`);
   must(Math.abs(rows.length - gen.size) <= 2, `none of the ${gen.size} requests in the log is missing`);
 }
-/** The page is never wider than its window. */
+/** The page is never wider than its window, and the chart stays where it is, however many marks its key has. */
 async function sizes(port: number): Promise<void> {
   await Promise.all([[1724, 994], [1280, 720], [1000, 800], [420, 900], [390, 844], [360, 740]].map(async ([w = 0, h = 0]) => {
-    const page = await open(port, { w, h, dpr: w < 500 ? 3 : 1, touch: w < 500 });
-    await rest(1500);
-    const wide = await page.ask<number>("document.documentElement.scrollWidth");
-    must(wide <= w, `${w} × ${h}: the page is ${wide} wide`);
-    await page.picture(`${OUT}${w}.png`);
+    /* all pages of a run remember in one place what was chosen, and another one may have chosen the flat chart already */
+    const page = await open(port, { w, h, dpr: w < 500 ? 3 : 1, touch: w < 500, store: { "local-llama-hud-stage-3d": "on" } });
+    /* with the large chart in 3D, as it is at first, and then flat */
+    for (const look of ["", "-flat"]) {
+      if (look) await page.ask("document.querySelector('.cube').click()");
+      await rest(look ? 700 : 1500);
+      const [wide, down] = await page.ask<[wide: number, down: number]>("(() => { const key = document.querySelector('.lane-key'), chart = document.querySelector('.stage-body'), was = chart.offsetTop, more = [...key.children, ...key.children].map((n) => key.appendChild(n.cloneNode(true))), down = chart.offsetTop - was; for (const n of more) n.remove(); return [document.documentElement.scrollWidth, down]; })()");
+      must(wide <= w && down === 0, `${w} × ${h}${look && ", flat"}: the page is ${wide} wide${down ? `, and with more marks the key pushes the chart ${down} down` : ""}`);
+      await page.picture(`${OUT}${w}${look}.png`);
+    }
     must(page.trouble.length === 0, `${w} × ${h}: nothing in the console${page.trouble.map((t) => "\n      " + t).join("")}`);
     await page.close();
   }));
 }
 /** Everything that can be opened is opened, and nothing stays behind. */
 async function doors(port: number): Promise<void> {
-  const page = await open(port, { store: { "local-llama-hud-effects": "on" } }), closed = "!document.querySelector('dialog[open], .pop:popover-open')", nodes = () => page.ask<number>("document.querySelectorAll('*').length");
+  const page = await open(port, { store: { "local-llama-hud-effects": "on", "local-llama-hud-stage-3d": "off" } }), closed = "!document.querySelector('dialog[open], .pop:popover-open')", /* but for the rows of the tables: they come with the requests, the longer this takes the more of them */ nodes = () => page.ask<number>("document.querySelectorAll(':not(tbody *)').length");
   await rest(1000);
   const before = await nodes();
   await page.press("?"); await page.until("document.querySelector('dialog.help[open]')"); await page.press("Escape"); await page.until(closed);
@@ -72,9 +80,17 @@ async function doors(port: number): Promise<void> {
   /* the two cards that can be as large as the window */
   for (const card of ["landscape", "activity"]) { await page.ask(`document.querySelector('.${card} > header > button.plain').click()`); await page.until("document.querySelector('dialog.full[open]')"); await rest(500); await page.picture(`${OUT}${card}.png`); await page.press("Escape"); await page.until(closed + ` && document.querySelector('main .${card}')`); }
   /* a stretch of time that is drawn with the mouse, and back: not before the card is in its place again, for until then nothing hears the mouse */
-  await rest(600);
+  await rest(600); await still(page);
   const box = await page.ask<{ x: number; y: number; w: number }>("(({ left: x, top: y, width: w }) => ({ x, y, w }))(document.querySelector('.stage-window').getBoundingClientRect())");
   await page.drag(box.x + box.w * 0.5, box.y + 60, box.x + box.w * 0.7); await page.until("hud.view.range"); await page.press("Escape"); await page.press("Escape"); await page.until("!hud.view.range");
+  /* the large chart in 3D: who is at work stands up, is turned and turned back, stands alone in the window too, and lies down again. Only the turn moves the wall behind them */
+  const wall = () => page.ask<string>("document.querySelector('.stage .scale span').style.top"), cube = async (on: boolean) => { await page.ask("document.querySelector('.cube').click()"); await page.until(`!!document.querySelector('.stage .lane-key.solid') === ${on}`); await rest(900); }, walls = [await wall()], x = box.x + box.w * 0.6, y = box.y + 60;
+  await cube(true); await page.picture(OUT + "stage-3d.png"); walls.push(await wall());
+  await page.drag(x, y, x + 40, 40, 1); await rest(300); await page.picture(OUT + "stage-3d-turned.png"); walls.push(await wall());
+  await page.twice(x, y); await rest(500); await page.until(closed); walls.push(await wall());
+  await page.press("f"); await page.until("document.body.classList.contains('focus')"); await rest(300); await page.picture(OUT + "focus-3d.png"); await page.press("f"); await page.until("!document.body.classList.contains('focus')");
+  await cube(false); walls.push(await wall());
+  must(walls.every((q, i) => (q === walls[0]) === (i !== 2)) && await page.ask("!hud.view.range"), "the large chart stands up in 3D, is turned and turned back, and lies down again");
   for (const key of ["1", "2", "9", "r", "2"]) { await page.press(key); await page.until("hud.state.frame.view === [hud.view.period, null, null].join()"); }
   await page.press(" "); await page.until("hud.state.paused"); await page.press(" "); await page.until("!hud.state.paused");
   /* what unfolds below a row */
@@ -93,7 +109,7 @@ async function mouse(port: number): Promise<void> {
   await page.ask("document.querySelector('.note-card')?.remove()");
   const click = async (find: string) => {
     const node = `document.querySelector(${JSON.stringify(find)})`;
-    await page.ask(`${node}.scrollIntoView({ block: "center" })`); await rest(300);
+    await page.ask(`${node}.scrollIntoView({ block: "center" })`); await rest(300); await still(page);
     const [x, y] = await page.ask<[number, number]>(`(({ left, top, width, height }) => [left + Math.min(20, width / 2), top + height / 2])(${node}.getBoundingClientRect())`);
     await page.click(x, y); await rest(500);
   };
@@ -148,8 +164,11 @@ async function tabs(): Promise<void> {
   await Promise.all(all.filter((p) => p !== alone).map((p) => p.close()));
   await alone.press(" "); await rest(2200);
   const paused = await counts();
-  await alone.press(" "); await rest(150);
-  must(!paused && await counts(), "a paused tab leaves the counting to others, and counts again as soon as it goes on");
+  await alone.press(" ");
+  /* less than the two seconds after which it would ask once more */
+  let again = false;
+  for (const end = Date.now() + 1200; !again && Date.now() < end; await rest(20)) again = await counts();
+  must(!paused && again, "a paused tab leaves the counting to others, and counts again as soon as it goes on");
   await alone.close();
 }
 async function scene(name: string): Promise<void> {

@@ -54,7 +54,7 @@ async function open<S extends Answering>(make: (world: World) => S, address: Add
   await world.pass(3);
   return { world, server, ear, page };
 }
-const SENSORS = "?server=http://server&monitor=http://monitor";
+const SENSORS = "?server=http://server&monitor=http://monitor", /** The large chart with lanes. In 3D everybody stands before the line, see page-solid.test.ts. */ FLAT = { "local-llama-hud-stage-3d": "off" };
 /** Every token takes as long as the one before: a prompt is read with 7,000 tokens a second, and every answer has 200 of them. */
 const even = (world: World): Server => new Server(world);
 /** Time passes until the page says so. How many seconds that took. */
@@ -166,7 +166,7 @@ describe("what the server does now", () => {
     expect(lanes(page)).toEqual([{ name: "Main", does: "gen", value: RATE, more: expect.stringMatching(/^\d+ tok$/) }]);
   });
   it("a summary of a chat is told as such while it is written, on a line of its own that is only half as high", async () => {
-    const { world, server, ear, page } = await open(even), chat = new Chat(server, "chat", words(9000));
+    const { world, server, ear, page } = await open(even, { store: FLAT }), chat = new Chat(server, "chat", words(9000));
     await world.play(() => chat.work(3, 500, 4000));
     void chat.compact(9000, 4000, 2000);
     await world.pass(11);
@@ -355,7 +355,7 @@ describe("what the period has come to", () => {
     expect([...tile(page, "Cache").querySelectorAll<HTMLElement>(".stack i")].at(-1)!.title).toBe(whole(lost) + " tokens read again");
   });
   it("points at a moment or at a row: every tile says in its corner what was then, and forgets it again", async () => {
-    const { world, server, page } = await open(even), chat = new Chat(server, "chat", words(9000));
+    const { world, server, page } = await open(even, { store: FLAT }), chat = new Chat(server, "chat", words(9000));
     await world.play(async () => { await chat.say(600, 0, 3); await chat.say(1400, 2500, 4); await chat.say(400, 700); });
     await world.pass(3);
     const corners = (): string[] => ["Context", "Tokens", "Model / tools", "Cache"].map((name) => told(page, name)[2]), before = corners(), second = server.jobs[1]!, { from, to } = page.hud.state.frame!;

@@ -10,13 +10,15 @@ A live dashboard for [llama-server](https://github.com/ggml-org/llama.cpp/tree/m
 ## What it shows
 
 - **Speed now and over time**: generating and reading the prompt, for all slots together and for each of them, from the last minute to 60 days
-- **Who is at work**: a timeline of the main chat, its agents and the summaries in between, worked out from the server log
+- **Who is at work**: a timeline of the main chat, its agents and the summaries in between, worked out from the server log. It stands in 3D: everybody is as high as he writes fast and as deep as his text is long. One click shows it flat
 - **The context**: how full it is, who fills it, and for how many more requests there is room
 - **The cache**: how much of every prompt came from it, what had to be read again and why
 - **Speculative decoding**: how many of the guessed tokens were kept
 - **Model or tools**: whether the time goes into the model or into the client's tools
 - **The hardware** (optional): GPU, CPU, memory, disk and energy, through LibreHardwareMonitor
 - **History**: every request, totals by hour and by day, and which settings were faster. It stays in your browser
+
+![The last minute in the large chart: a chat and its three agents, each on a strip of the ground, and below them the context that they fill](docs/stage-3d.png)
 
 ![Speed by context, as large as the window](docs/speed-by-context.png)
 
@@ -105,7 +107,7 @@ Without `monitor=` nothing about the hardware is asked or shown.
 
 ## Keys
 
-`R` last run, `1`…`9` and `0` periods, `F` only the large chart, `Space` pause, arrows step through time, `+` `-` zoom, `Enter` pin, `Esc` back, `?` all of them. In a large chart the wheel zooms, on the page it does with `Ctrl`.
+`R` last run, `1`…`9` and `0` periods, `F` only the large chart, `Space` pause, arrows step through time, `+` `-` zoom, `Enter` pin, `Esc` back, `?` all of them. In a large chart the wheel zooms, on the page it does with `Ctrl`. `Alt` and a drag turn the timeline in 3D.
 
 ## Privacy
 
@@ -139,7 +141,7 @@ The page is made smaller, but not disguised: `npm run build -- --dev` gives the 
 |---|---|
 | `src/shared` | What both sides need: numbers, formats, the list of sensors, the messages between page and engine (`protocol.ts`) |
 | `src/engine` | Runs in a worker: asks the server and the sensors, reads the log, counts, stores, and works out every picture |
-| `src/ui` | Runs in the page and only draws: `stage.ts` the large chart, `rail.ts` the sensors, `kpis.ts` the tiles, `work.ts` tasks and requests, `slots.ts` slots and counters of the server, `bar.ts` the status bar, `large.ts` and `full.ts` what covers the whole window, `link.ts` what lights up together, `space.ts` the 3D scenes, … |
+| `src/ui` | Runs in the page and only draws: `stage.ts` the large chart, `relief.ts` its lanes in 3D, `rail.ts` the sensors, `kpis.ts` the tiles, `work.ts` tasks and requests, `slots.ts` slots and counters of the server, `bar.ts` the status bar, `large.ts` and `full.ts` what covers the whole window, `link.ts` what lights up together, `space.ts` the 3D scenes, … |
 | `test` | Small tests of what can be tested alone, made-up stories of a client that are played to the whole engine (`stories.test.ts`), and the whole page in a made-up browser (`page-….test.ts`) |
 | `tools` | The build, the look at the page in a real browser, and the demo: `llama.ts` is a made-up llama-server, `computer.ts` its sensors, `scenes.ts` what happens there |
 | `examples` | A start file for the server |

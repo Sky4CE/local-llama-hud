@@ -10,8 +10,8 @@ export function tipLines(title: Child, lines: TipLine[], foot = ""): { key: stri
     make: () => [h("div", { class: "tip-title" }, title), h("div", { class: "tip-grid" }, lines.map((l) => [h("i", { class: l.dash ? "dash" : null, style: l.color ? `background:${l.color}` : "background:none" }), h("span", null, l.name), h("b", null, l.value), h("em", null, l.more ?? "")])), foot ? h("div", { class: "tip-foot" }, foot) : null],
   };
 }
-/** Beside a point of the window, on the side where there is room; `over` = rather above it than below. */
-export function showTip(x: number, y: number, content: { key: string; make: () => Child[] }, over = false): void {
+/** Beside a point of the window, on the side where there is room; `over` = rather above it than below. Tells whether that is to the left. */
+export function showTip(x: number, y: number, content: { key: string; make: () => Child[] }, over = false): boolean {
   /* an open dialog or card lies over everything that is not in it */
   const home = document.querySelector("dialog[open]") ?? document.querySelector(".pop:popover-open") ?? document.body;
   if (box.parentElement !== home) home.append(box);
@@ -24,5 +24,6 @@ export function showTip(x: number, y: number, content: { key: string; make: () =
   }
   const up = over ? y - 14 - height >= 4 : y + 14 + height > innerHeight - 4, left = x + 16 + w > innerWidth - 4 ? Math.max(4, x - 16 - w) : x + 16, top = Math.max(4, Math.min(innerHeight - height - 4, up ? y - 14 - height : y + 14));
   box.style.transform = `translate(${Math.round(left)}px,${Math.round(top)}px)`;
+  return left < x;
 }
 export function hideTip(): void { if (!box.hidden) { box.hidden = true; shown = ""; } }

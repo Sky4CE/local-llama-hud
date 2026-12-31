@@ -72,9 +72,18 @@ export interface Facts { avg: number; hi: number; lo: number; n: number }
 export interface SpeedSide { curve: Curve; facts: (Facts & { per: number; many: number }) | null; last: { t: number; v: number; many: number } | null; /** In percent against the period before, and the speed it had. */ change: number | null; before: number | null }
 /** Segments of a line: [from, to, …] with their kind and what they belong to (index into `refs`, or -1; of a pause how long it was as a whole, in ms and below zero: it may have begun before the picture).
  * `pace` tells how fast it was generating, piece by piece: [from, to, tokens per second, …]. */
-export interface LaneData { who: Person; full: string; ids: Id[]; spans: Floats; kinds: Uint8Array<ArrayBuffer>; refs: Int32Array<ArrayBuffer>; pace: Floats; gen: number; ms: number; n: number }
+export interface LaneData { who: Person; full: string; ids: Id[]; spans: Floats; kinds: Uint8Array<ArrayBuffer>; refs: Int32Array<ArrayBuffer>; pace: Floats; gen: number; ms: number; n: number;
+  /** Over days, and where there are too many requests to tell each of them (only then `refs` is empty): what was written in every step of the curve: [from when, to when, tokens per second on average, the largest text, …]. */
+  blocks?: Floats }
 export const enum Seg { read = 0, gen = 1, hold = 2, agents = 3, summary = 4, tools = 5 }
-export interface RequestRef { t: number; task: number | null; gen: number; read: number; cached: number; tps: number; readSec: number; ctx: number; sec: number; on: boolean }
+export interface RequestRef { t: number; task: number | null; gen: number; read: number; cached: number; tps: number; readSec: number; ctx: number; sec: number; on: boolean;
+  /** Of one that still runs, or of which the edges of the picture cut something off: for how many ms it has read and written in all, how much of both comes after the right edge, and
+   * how many tokens it had written before anybody looked. */
+  whole?: { read: number; gen: number; readLater: number; genLater: number; before: number };
+  /** From where to where its pieces lie in the `pace` of its lane: two of one person may run side by side. */
+  looks?: readonly [from: number, to: number];
+  /** Several in one, where there is no log: about so many, and its tokens are those of all of them. */
+  n?: number }
 export interface ContextData { columns: number; slots: number; sizes: Floats; owners: Uint8Array<ArrayBuffer>; people: Person[]; limit: number; /** Column by column, where it was another one. */ limits?: Floats | undefined; most: number }
 export interface Kpis {
   context: { used: number; nCtx: number; left: number | null; peak: number; agents: boolean; now: { who: Person; size: number }[] };

@@ -14,6 +14,9 @@ export class Stream {
   private readonly ctx = this.canvas.getContext("2d")!;
   private readonly lanes = new Map<number, Lane>();
   private anim: Animation | null = null;
+  /** The last look at the server, and when the page has heard of it. */
+  private look = 0;
+  private told = 0;
   constructor(host: HTMLElement) { host.append(this.box); effects.changed.on(() => { if (!effects.on) this.clear(); }); }
 
   feed(list: { y: number; color: string; slot: SlotNow }[], now: number, height: number): void {
@@ -35,7 +38,9 @@ export class Stream {
       l.y = y;
       l.color = color;
     }
-    this.draw(now, height);
+    /* it is also drawn between two looks, while the bodies are turned or when another period is chosen: then they go on from where they are by now. At a pause the engine tells the same look once more */
+    if (now > this.look || now < this.look - 1000) { this.look = now; this.told = performance.now(); }
+    this.draw(this.look + performance.now() - this.told, height);
   }
   private draw(now: number, height: number): void {
     const { canvas, ctx } = this, dpr = devicePixelRatio || 1, w = Math.round(LENGTH * dpr), tall = Math.round(height * dpr);
@@ -45,7 +50,8 @@ export class Stream {
     let last = 0;
     for (const [slot, l] of this.lanes) {
       l.dots = l.dots.filter((d) => WIDTH - (now - d.born) / 1000 * SPEED > -2);
-      if (!l.dots.length && now - l.at > 1500) { this.lanes.delete(slot); continue; }
+      /* by the looks and not by the clock: between two of them all that is known may have left, and he still writes */
+      if (!l.dots.length && this.look - l.at > 1500) { this.lanes.delete(slot); continue; }
       ctx.fillStyle = l.color;
       ctx.beginPath();
       for (const d of l.dots) { const x = WIDTH - (now - d.born) / 1000 * SPEED; if (x < LENGTH) ctx.rect(x, l.y + d.y - 1, 2, 2); if (d.born > last) last = d.born; }

@@ -67,6 +67,8 @@ export interface Shown {
   tab: Tab["engine"]; $: (selector: string) => HTMLElement; $$: (selector: string) => HTMLElement[]; text: (selector: string) => string;
   /** As somebody would do it. `at` = from the left and from the top of the element. */
   press: (key: string, more?: KeyboardEventInit) => void; click: (node: Element | string) => void; /** With the keyboard: it is reached with Tab, then Enter. */ enter: (node: Element | string) => void; point: (node: Element | string, type: string, x: number, y: number, more?: PointerEventInit) => void;
+  /** It is scrolled far out of the window, or back into it. */
+  near: (node: Element | string, isIntersecting: boolean) => void;
   hud: { state: typeof import("../src/ui/state.ts").state; view: typeof import("../src/ui/state.ts").view; hover: typeof import("../src/ui/state.ts").hover };
   /** What the page has told the engine. */
   told: ToEngine[];
@@ -98,7 +100,8 @@ export async function show(world: World, { search = "?server=http://server&monit
     unobserve() {}
     disconnect() {}
   });
-  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} });
+  const watching: ((entries: object[]) => void)[] = [];
+  vi.stubGlobal("IntersectionObserver", class { constructor(tell: (entries: object[]) => void) { watching.push(tell); } observe() {} unobserve() {} });
   /* what happy-dom does not know */
   HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) { let d = drawings.get(this); if (!d) drawings.set(this, d = new Drawn(this)); return d.context; } as unknown as HTMLCanvasElement["getContext"];
   Object.assign(Element.prototype, { animate: () => ({ cancel() {} }), setPointerCapture() {}, scrollIntoView: vi.fn() });
@@ -149,6 +152,7 @@ export async function show(world: World, { search = "?server=http://server&monit
     press: (key, more) => { if ((document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more })) && key === "Escape") escape(); },
     click: (n) => { const node = seen(n); shut(node); node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); },
     enter: (n) => { const node = seen(n); node.focus(); node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 })); },
+    near: (n, isIntersecting) => { for (const tell of watching) tell([{ target: find(n), isIntersecting }]); },
     point: (n, type, x, y, more) => {
       const node = find(n);
       if (type === "pointerdown") { held = true; shut(node); } else if (type === "pointerup" || type === "pointercancel") held = false;

@@ -20,6 +20,7 @@ export interface Row {
   par?: number; share?: number; hw?: Sensors | null; run?: number | null; side?: boolean;
   lost?: Lost | null; slow?: Slow | null; paused?: number;
   conv?: number | null; boss?: number; sum?: 1;
+  /** Only where `ctx` is not known: the largest text that was seen in a slot in the minute before. */ most?: number;
 }
 /** A conversation: a main chat, an agent that it started (boss) or a summary (kind). */
 export interface Task {
