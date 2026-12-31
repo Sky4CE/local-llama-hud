@@ -128,6 +128,7 @@ Several tabs, pauses and the log (`engine.test.ts`, `outside.test.ts`, `tabs.tes
 - the mark in the log was written down before the totals: a tab that was closed in between lost a request for good
 - a log that the server still names but does not give any more: nothing was counted at all, for "a look that has failed says nothing about the log". After a minute it goes on without it
 - two visits without the log were noted as one long stretch, and what was done between them was taken for counted
+- a second tab that was opened at the same moment as the first one asked only whose the last 400 requests were: after some days without the page all older ones belonged to nobody in it. And it asked for a second and a half only, while the tab that counts may need longer for so many (`mistakes.test.ts`)
 - one lost question for `server-old.log` was taken for "there is none", and what was unread in it was lost
 - a slow look at the log put requests up to twelve seconds too late: the counters had gone on meanwhile
 - who changed how often is asked lost the energy of the hours before: the old readings lay too far apart for the new interval
@@ -145,6 +146,8 @@ Figures (`mistakes.test.ts`):
 - the steps of an answer that was stopped were given to the next one
 - who pointed at a chat with more than sixty requests got the sensors of its breaks too
 - after a start with a smaller context 300k of the time before stood at 114%, and the tile told the size of the old one
+- a request that was paused with its very first token had 63 tok/s for 150 and had read in no time: the log tells that moment to some ms only, and so the pause belonged to the reading
+- on a day with more than some 2,000 requests the lanes were empty: a request narrower than a pixel became a part of the pause before it, and so did all that followed. The same after a request that had to wait, or after a long prompt: an hour was amber for one minute
 
 Who is who (`demo.test.ts`, `clients.test.ts`):
 - a new chat was given to somebody whose last text was a little shorter, though the log said that it could not be his (D34)
@@ -157,3 +160,28 @@ The page (`page-mistakes.test.ts`, `page-charts.test.ts`, `npm run look`):
 - the hour that is left out in spring could be chosen and was one second long, the second one in autumn was cut off
 - a request that is pointed at lit up no stem over a week or more: a Float32 is off by a tenth of a second there
 - `npm run look` said "nothing in the console" while the browser complained: that comes on a way of its own
+- on a slow computer it was red for nothing: while a card still turns into its place nothing hears the mouse, and its clicks were lost
+- its pages are opened at the same time and remember in one place what was chosen: one wrote "3D" just after another had written "flat", and the click of that one did the opposite. Green here, red on GitHub. It looks at the button now
+- the moving tokens jumped back whenever another period was chosen, and in 3D they stood still as long as somebody turned the bodies. The first repair kept them away altogether where the server is asked every 2 or 5 seconds (`page-solid.test.ts`)
+
+## The large chart in 3D: what was wrong before it was built in
+The picture (`relief.test.ts`, held against what the made-up server did):
+- time leaned with the ground, so it was read up to 40 s wrong. No test sees that: show the picture alone to an agent (or a person) who does not know it, ask what is in it, and compare the answers with what the server did
+- a look at the server that came late was followed by one 0.3 s later, and what was written in between made a peak of twice the speed at the right edge (`calm`)
+- a request that had begun a moment ago had written "44,000 tokens a second": a few tokens in a millisecond. Until it is known how fast it is, it stands as high as the others
+- of an answer that had begun before the left edge all tokens were given to the part that is seen, and of one that the right edge cuts while it is read the text was there already. So a stretch said something else than the wide one around it (D23)
+- the text of a paused request counted in full while it was out of the context
+- without a log several requests that end between two looks are one row, and that stood there with the texts of all of them together: up to 2.6 times as deep as anybody ever was, and everybody else that much too flat. To divide them by how many had been seen was not enough: asked every 5 seconds, more come and go than are seen
+
+Over days (`view.test.ts`, `relief.test.ts`, `page-solid.test.ts`):
+- the page guessed the sums from segments in which many requests lay: with more than 4,000 of them people were missing, and one had the text of somebody hours later. Sums belong to the engine
+- whoever was still at work had no block until his answer had ended
+- a minute of work was a block of twelve hours
+- somebody with two answers at once was half as high as the line behind him that he had made alone
+
+The page (`page-solid.test.ts`):
+- the curve and its numbers jumped whenever an agent came or left, and still did so once somebody had turned it by hand
+- a second click while the bodies sank was lost
+- on a paused page the key did not say what a line stands for: it was written before the bodies were made. And it said what one had stood for before, when another time was chosen while the chart was scrolled out of the window
+- in narrow windows the key lay on the numbers of the pins, and in some wider ones it grew to six rows and pushed the chart down. The second one only a real browser shows: `npm run look` gives the key more marks than it will ever have
+- frames around requests stayed when the pointer had left the other chart

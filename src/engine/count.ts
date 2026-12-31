@@ -1,6 +1,6 @@
 /* Finished requests: made out of what the log tells, filled in with everything that follows from them, put into
  * their conversation, counted and stored. */
-import { DAY, median, MINUTE, sumOf, type Span } from "../shared/base.ts";
+import { DAY, maxOf, median, MINUTE, sumOf, type Span } from "../shared/base.ts";
 import { dayKey, whole } from "../shared/format.ts";
 import { archive, writeRows } from "./archive.ts";
 import { bump, env } from "./env.ts";
@@ -26,7 +26,9 @@ function figuresOf(run: LogRun, r: LogRequest): Figures | null {
   if (stopped && r.error && FULL_ERROR.test(r.error)) return null;                 /* refused: what is in the slot was there before */
   if (stopped) { const g = stoppedFigures(run, r); if (!g) return null; ({ read, readMs, gen, genMs, cached } = g); }
   const held: [number, number] = [0, 0], turn = r.done! - genMs;                 /* the moment the prompt was read */
-  for (const h of r.holds) held[h.from < turn ? 0 : 1] += (h.to ?? r.done!) - h.from;
+  /* a pause that begins with the first token belongs to the writing. The line of the end comes some ms after the last token, so that moment is not exact; but a pause that lies
+   * in the reading is over by then, or has begun long before: the first token had to wait for it */
+  for (const h of r.holds) held[h.from < turn - 50 || (h.to ?? Infinity) <= turn ? 0 : 1] += (h.to ?? r.done!) - h.from;
   cached ??= Math.max(0, r.ctx! - Math.max(0, gen - 1) - read);
   return { gen, read, cached, genSec: Math.max(1, genMs - held[1]) / 1000, readSec: Math.max(0, readMs - held[0]) / 1000, hold: (held[0] + held[1]) / 1000, stopped };
 }
@@ -269,11 +271,14 @@ const COUNTERS = { gen: "llamacpp:tokens_predicted_total", genSec: "llamacpp:tok
 type Counters = Record<keyof typeof COUNTERS, number>;
 /** Where they stood when counting began, or when something was counted last, and since when that is. */
 let base: Counters | null = null, since = 0;
+/** The largest text in a slot at every look of the last minute. */
+let largest: [at: number, size: number][] = [];
 const open = new Set<number>(), gone = new Set<number>();
 export function countersOf(m: Record<string, number>): Counters { return Object.fromEntries(Object.entries(COUNTERS).map(([k, name]) => [k, m[name] ?? 0])) as Counters; }
 export function forgetCounters(): void { base = null; open.clear(); gone.clear(); }
 export function countPlain(m: Record<string, number>, now: number): Row | null {
   const c = countersOf(m), on = [...watch.slots.values()], running = new Set(on.map((s) => s.task)), over = [...open].filter((t) => !running.has(t)), before = new Set(open);
+  largest = [...largest.filter(([at]) => now - at < MINUTE), [now, Math.max(0, ...watch.holds.values())]];
   for (const t of running) open.add(t);
   if (!base || c.gen < base.gen || c.read < base.read) { base = c; since = now; return null; }
   const d = (k: keyof Counters) => Math.max(0, c[k] - base![k]), gen = d("gen"), genSec = d("genSec");
@@ -296,6 +301,7 @@ export function countPlain(m: Record<string, number>, now: number): Row | null {
   const x: Row = { t: now, n: Math.max(more ? 2 : 1, over.length), gen, tps: +(gen / genSec).toFixed(2), read: whole.read, readSec: +(d("readSec") * Math.min(1, whole.read / Math.max(1, d("read")))).toFixed(3), cached: known ? whole.cached : null,
     draft: d("drafted") ? +(d("acc") / d("drafted") * 100).toFixed(1) : null, ctx: last && (last.gen > 0 || m[COUNTERS.cached] !== undefined) ? whole.cached + whole.read + gen - 1 : last?.ctx || null, nCtx: last?.nCtx ?? (watch.nCtx || null), task: over.length === 1 && !more ? over[0]! : null, slot: last?.slot ?? null, params: last?.params ?? null };
   if (d("drafted")) x.acc = d("acc");
+  if (!x.ctx) x.most = maxOf(largest, ([, size]) => size);
   /* never beyond the counters: the next look would take that for a restart, and what has ended meanwhile would be lost */
   base = { ...c, read: Math.min(c.read, base.read + whole.read), cached: Math.min(c.cached, base.cached + whole.cached), readSec: Math.min(c.readSec, base.readSec + x.readSec) };
   for (const t of over) open.delete(t);

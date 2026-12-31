@@ -201,6 +201,18 @@ describe("what is counted, stored and drawn", () => {
     await world.pass(10);
     expect(second.engine.events().map((e) => e.label)).toEqual(["Server stopped with an error", "Server restarted"]);
   });
+  it.each([0, 1200, 3000])("a second tab that is opened at the same moment knows whose all requests were, however many have come in since the page was last open, if the one that counts gets the log %i ms later", async (late) => {
+    const world = new World(), server = new Server(world), chat = new Chat(server, "one", words(9000));
+    /* the one that counts is opened first, so it is the first that asks for the log */
+    let asked = 0;
+    world.server = { answer: (path, ...more) => { const a = server.answer(path, ...more); return a && path === "/server.log" && more[0] === "GET" && !asked++ ? { ...a, after: late } : a; } };
+    await world.play(() => chat.work(600, 100, 20, 2));
+    /* and some more end meanwhile */
+    void new Chat(server, "two", words(3000)).work(6, 20, 5, 0.05);
+    const [first, second] = [await world.open(), await world.open()];
+    await world.pass(12);
+    expect([first, second].map(({ engine }) => [engine.env.writer, engine.rows.length, engine.rows.filter((x) => !x.conv).length])).toEqual([[true, 606, 0], [false, 606, 0]]);
+  });
   it("a long period has a break where the page was closed, also in its first minute, and the average is that of all", async () => {
     const world = new World(); let watt = 360;
     const answer = { answer: (path: string) => (path === "/data.json" ? power(watt) : null) } as Answering;
@@ -403,6 +415,68 @@ describe("what is counted, stored and drawn", () => {
     const now = Date.now(), { setRows } = await import("../src/engine/rows.ts"), { buildFrame } = await import("../src/engine/view.ts"), view: View = { period: 60 * 86_400, range: null, stage: 1000, spark: 300, big: null, only: null, sort: { key: "t", down: true }, log: false, sensors: false };
     setRows(Array.from({ length: 130_000 }, (_, i) => ({ t: now - 59 * 86_400_000 + i * 39_000, n: 1, gen: 100, read: 100, readSec: 0.1, cached: 900, tps: 100, ctx: 1100, nCtx: 10_000, slot: 0, conv: 1, draft: 60, acc: 50, steps: 50, pos: [30, 20] }) as unknown as Row));
     expect(buildFrame(view, now).kpis.draft.kept.map(Math.round)).toEqual([60, 40]);
+  });
+  it("a pause that is over just before the first token is none in the writing", async () => {
+    const { world, server, page } = await begin(), say = server.say.bind(server), one = new Chat(server, "one", words(300));
+    /* the server times both by the clock on the wall: a pause is a part of what it lies in */
+    server.say = (text) => { const job = server.jobs.at(-1); say(!job ? text : text.replace(/prompt eval time = [\d.]+/, `prompt eval time = ${(job.turn - job.from).toFixed(2)}`).replace(/ {7}eval time = [\d.]+/, `       eval time = ${(world.now - server.began - job.turn).toFixed(2)}`)); };
+    await world.play(async () => { const done = one.say(12), job = server.jobs.at(-1)!; job.genMs = 60; await world.sleep(job.readMs / 1000 - 0.012); server.pause(job); await world.sleep(0.01); server.resume(job); await done; });
+    await world.pass(3);
+    expect(page.engine.rows.at(-1)!.tps).toBeCloseTo(200, 0);
+  });
+  it.each([0, 4])("a request that is paused with its very first token is as fast as it was, if the line of its end comes %i ms after its last token", async (late) => {
+    const { world, server, page } = await begin(), wrong: string[] = [], say = server.say.bind(server);
+    server.say = (text) => { const more = text.includes("stop processing") ? late : 0; world.now += more; say(text); world.now -= more; };
+    for (let k = 0; k < 12; k++) {
+      const one = new Chat(server, "one", words(9000 + k * 731)), gen = 1000 + k * 77, tps = 150 + k * 7.3;
+      let read = 0;
+      await world.play(async () => {
+        const done = one.say(gen), job = server.jobs.at(-1)!;
+        job.genMs = gen / tps * 1000;
+        read = job.readMs / 1000;
+        await world.sleep(read);
+        server.pause(job);
+        await world.sleep(8);
+        server.resume(job);
+        await done;
+      });
+      await world.pass(3);
+      const row = page.engine.rows.at(-1)!;
+      if (Math.abs(row.tps / tps - 1) > 0.02 || Math.abs(row.readSec / read - 1) > 0.02) wrong.push(`${row.tps} tok/s for ${tps.toFixed(1)}, read in ${row.readSec} s for ${read.toFixed(2)}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+  it("on a busy day everybody is on his lane, also who goes on after a pause that can be seen", async () => {
+    /* four agents for a whole day: ten seconds of work, then a tool for 100. That is more than 4,000 pieces, and a pixel is 59 seconds */
+    vi.resetModules();
+    const now = Date.now(), each = 780, { setRows } = await import("../src/engine/rows.ts"), { buildFrame } = await import("../src/engine/view.ts"), view: View = { period: 86_400, range: null, stage: 1460, spark: 100, big: null, only: null, sort: { key: "t", down: true }, log: false, sensors: false };
+    const ends = (slot: number) => Array.from({ length: each }, (_, i) => now - 1000 - slot * 9000 - i * 110_000), writing: Seg = 1;
+    setRows([0, 1, 2, 3].flatMap((slot) => ends(slot).map((t) => ({ t, n: 1, gen: 1000, read: 100, readSec: 0.2, cached: 900, tps: 100, ctx: 2000, nCtx: 10_000, slot, conv: slot + 1 }) as unknown as Row)).sort((a, b) => a.t - b.t));
+    const f = buildFrame(view, now);
+    expect(f.lanes.length).toBe(4);
+    for (const { who, spans, kinds } of f.lanes) {
+      const drawn = ends(who.no).filter((t) => kinds.some((kind, k) => kind === writing && f.from + spans[k * 2]! < t && f.from + spans[k * 2 + 1]! > t - 10_000));
+      expect(drawn.length / each, who.name).toBeGreaterThan(0.95);
+      /* and the pauses are still there */
+      expect(kinds.some((kind) => kind > 2)).toBe(true);
+    }
+  });
+  it("on a busy day one request that had to wait, or a long prompt, does not swallow all that is written after it", async () => {
+    /* a whole day of short requests, one right after the other: a pixel is a minute. One of them waits for 100 seconds in the morning, or its prompt takes as long */
+    vi.resetModules();
+    const now = Date.now(), { setRows } = await import("../src/engine/rows.ts"), { buildFrame } = await import("../src/engine/view.ts"), view: View = { period: 86_400, range: null, stage: 1440, spark: 100, big: null, only: null, sort: { key: "t", down: true }, log: false, sensors: false }, writing: Seg = 1;
+    for (const what of ["hold", "read"] as const) {
+      const rows: Row[] = [];
+      for (let from = now - 86_000_000; from < now - 200_000;) {
+        const odd = rows.length === 1000, readSec = odd && what === "read" ? 100 : 0.2, wait = odd && what === "hold" ? 100_000 : 0, t = from + readSec * 1000 + wait + 10_000;
+        rows.push({ t, n: 1, gen: 1000, read: 100, readSec, cached: 900, tps: 100, ctx: 2000, nCtx: 10_000, slot: 0, conv: 1, ...(wait ? { hold: 100, holds: [[t - 105_000, t - 5000]] } : {}) } as unknown as Row);
+        from = t + 5000;
+      }
+      setRows(rows);
+      const f = buildFrame(view, now), { spans, kinds } = f.lanes[0]!, long = (of: Seg) => kinds.reduce((ms, kind, k) => ms + (kind === of ? spans[k * 2 + 1]! - spans[k * 2]! : 0), 0) / 1000, shown = long(what === "hold" ? 2 : 0);
+      expect([f.lanes.length, shown > 99, shown < 170], `${what}: ${shown} s`).toEqual([1, true, true]);
+      expect(rows.filter(({ t }) => !kinds.some((kind, k) => kind === writing && f.from + spans[k * 2]! < t && f.from + spans[k * 2 + 1]! > t - 10_000)).length, what).toBeLessThan(3);
+    }
   });
   it("a task from the day before yesterday has its picture and its time when the page is opened anew", async () => {
     const { world, server, page } = await begin(), first = () => page.tables.tasks!.tasks[0]!;

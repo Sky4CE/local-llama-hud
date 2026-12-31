@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 /* ── somebody in front of the page ── */
-const STAGE = ".stage-window", PINS = "local-llama-hud-pins|http://server";
+const STAGE = ".stage-window", PINS = "local-llama-hud-pins|http://server", /** With lanes. In 3D everybody stands before the line, see page-solid.test.ts. */ FLAT = { "local-llama-hud-stage-3d": "off" };
 interface Pin { n: number; t: number; what: string; text: string }
 class Visit {
   readonly world: World;
@@ -129,7 +129,7 @@ const secondsOf = (j: Job): number => (j.readMs + j.genMs) / 1000;
 
 describe("the pointer in the large picture", () => {
   it("tells of every request what the server knows of it, and lights it up in the table, the tiles and the timeline", async () => {
-    const v = await watch(talk(4)), { page, server } = v;
+    const v = await watch(talk(4), { store: FLAT }), { page, server } = v;
     await v.press("1");
     await v.world.pass(1);
     expect(server.jobs.length).toBe(4);
@@ -232,7 +232,7 @@ describe("the pointer in the large picture", () => {
       /* two slots: the third has to wait until one of the others has ended */
       await Promise.all(agents.map(async (a, i) => { await s.clock.sleep(i * 0.5); await a.say(1200, 0, 3); await a.say(900, 2500, 2); }));
       await main.say(1200, 3000, 0);
-    }, { server: { slots: 2 } }), { page, server } = v, of = (name: string) => server.jobs.filter((j) => j.who?.name === name), [a, b, c] = ["A", "B", "C"].map((n) => of(n)[0]!) as [Job, Job, Job];
+    }, { server: { slots: 2 }, store: FLAT }), { page, server } = v, of = (name: string) => server.jobs.filter((j) => j.who?.name === name), [a, b, c] = ["A", "B", "C"].map((n) => of(n)[0]!) as [Job, Job, Job];
     await v.press("1");
     await v.world.pass(1);
     expect(page.$$(".lane-name").map((n) => n.textContent)).toEqual(["Main", "Agent 1", "Agent 2", "Agent 3"]);
@@ -329,7 +329,7 @@ describe("the pointer in the large picture", () => {
 describe("pins", () => {
   const list = (page: Shown): string[][] => page.$$(".pop.pins .entry").map((n) => [n.querySelector(".flag")!, n.querySelector("b")!, n.querySelector(".dim")!, n.children[2]!].map((q) => q.textContent));
   it("mark a moment on every chart, tell how far they are apart, and lead back to their time", async () => {
-    const v = await watch(talk(3)), { page, server, world } = v, [a, b] = server.jobs as [Job, Job, Job], chip = page.$$(".chips button")[2]!;
+    const v = await watch(talk(3), { store: FLAT }), { page, server, world } = v, [a, b] = server.jobs as [Job, Job, Job], chip = page.$$(".chips button")[2]!;
     await v.press("1");
     await world.pass(1);
     expect(chip.hidden).toBe(true);
@@ -598,7 +598,7 @@ describe("a large chart", () => {
     expect([all.length, titleOf(page)]).toEqual([12, all.at(-1)]);
   });
   it("counts the pause of a request that had to wait for room as a part of its time, and as time of the model", async () => {
-    const v = await visit({ before: async (s) => {
+    const v = await visit({ store: FLAT, before: async (s) => {
       const answer = new Chat(s, "main", words(9000)).say(2400);
       await s.clock.sleep(6);
       s.pause(s.jobs[0]!);

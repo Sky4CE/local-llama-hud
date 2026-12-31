@@ -216,7 +216,7 @@ async function askInfo(): Promise<void> {
 onLog.read = () => {
   const made = takeLogged(), now = Date.now();
   if (!made.length) return;
-  if (!env.writer) for (const ms of [0, 300, 1500]) setTimeout(() => void adoptRows(), ms);      /* the tab that counts may be a moment behind */
+  if (!env.writer) for (const ms of [0, 300, 1500]) setTimeout(() => void adoptRows(made[0]!.t), ms);      /* the tab that counts may be a moment behind */
   handSteps();
   void touch(made.filter((x) => x.t < archive.lastT + MINUTE), now);
   /* after a longer time without the page all of it, the last minute too */

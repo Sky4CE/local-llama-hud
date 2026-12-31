@@ -4,7 +4,7 @@ import { blankRun, log } from "../src/engine/logfile.ts";
 import { setRows } from "../src/engine/rows.ts";
 import { requestDetail, spanFacts } from "../src/engine/tables.ts";
 import type { Row } from "../src/engine/types.ts";
-import { buildFrame, tilesOf } from "../src/engine/view.ts";
+import { arraysOf, buildFrame, tilesOf } from "../src/engine/view.ts";
 import { Seg, type View } from "../src/shared/protocol.ts";
 import { engine, JOBS } from "./morning.ts";
 
@@ -86,6 +86,56 @@ describe("what several requests come to", () => {
     const lane = buildFrame({ ...view(null), period: 30 * 86_400 }, NOW).lanes[0]!;
     expect(lane.kinds.length).toBeGreaterThan(50);
     expect([...lane.kinds].every((k) => k === Seg.gen)).toBe(true);
+  });
+  it.each<[what: string, chats: number, runs: number, each: number, days: number]>([["over days", 2, 40, 30, 7], ["where there are more requests than can be sent", 2, 400, 30, 30], ["also within some hours", 4, 1, 1200, 0.2]])("%s it sums up what everybody wrote in every step of the curve", (_what, chats, runs, each, days) => {
+    /* runs of requests of which no two are alike. Always five minutes after midnight, so that a run goes on over the edge of a step every time, and not only at some minutes of the day */
+    const NOW = new Date(2026, 11, 29, 0, 5).getTime(), many = Array.from({ length: chats * runs * each }, (_, i) => { const run = Math.floor(i / each / chats), k = i % (each * chats), slot = k % chats, gen = 100 + (i * 37) % 900; return request({ t: NOW - 60_000 - (runs - run - 1) * 6 * 3_600_000 - Math.floor(k / chats) * 14_000, gen, tps: 100 + (i * 13) % 150, readSec: 0.5, ctx: 2000 + (i * 7919) % 90_000, slot, conv: slot + 1 }); }).sort((a, b) => a.t - b.t);
+    setRows(many);
+    const f = buildFrame({ ...view(null), period: days * 86_400 }, NOW), found = new Set<Row>();
+    expect([f.long, f.lanes.length, f.refs.length > 0]).toEqual([days > 0.25, chats, many.length <= 4000]);
+    const { t, v } = f.gen.curve, steps = [...t].flatMap((a, i): [number, number][] => (v[i] === v[i + 1] && t[i + 1]! > a ? [[a, t[i + 1]!]] : []));
+    f.lanes.forEach(({ blocks }, slot) => {
+      const own = many.filter((x) => x.slot === slot), told = Array.from({ length: blocks!.length / 4 }, (_, i) => [...blocks!.subarray(i * 4, i * 4 + 4)] as [number, number, number, number]);
+      expect(told.length).toBeGreaterThan(20);
+      let end = 0;
+      for (const [a, b, tps, size] of told) {
+        const parts = own.map((x) => ({ x, ms: Math.min(f.from + b, x.t) - Math.max(f.from + a, x.t - x.gen / x.tps * 1000) })).filter((q) => q.ms > 0), ms = parts.reduce((n, q) => n + q.ms, 0), thin = 5 * (f.to - f.from) / 1000;
+        for (const { x } of parts) found.add(x);
+        /* all of their tokens in all of the time in which they were written, and not every request alike */
+        if (ms > 1000) expect(tps / (parts.reduce((n, q) => n + q.x.tps * q.ms, 0) / ms)).toBeCloseTo(1, 1);
+        expect(parts.map((q) => q.x.ctx)).toContain(size);
+        expect(size).toBeGreaterThanOrEqual(Math.max(0, ...parts.filter((q) => q.ms > 1000).map((q) => q.x.ctx!)));
+        /* from his first moment to his last, but so that it can be seen. After thirty days a Float32 is off by a quarter of a second */
+        if (a > 0 && b < f.to - f.from - 600) expect(b - a).toBeGreaterThan(thin * 0.99);
+        if (b - a > thin * 1.01) expect([Math.min(...parts.map((q) => q.x.t - q.x.gen / q.x.tps * 1000)) - f.from - a < 600, b - (Math.max(...parts.map((q) => q.x.t)) - f.from) < 600]).toEqual([true, true]);
+        /* one after the other, and over days right below the steps of the curve */
+        expect(a).toBeGreaterThanOrEqual(end);
+        end = b;
+        /* the last one may reach into the step before, for its own has only just begun */
+        if (f.long) expect(steps.some(([p, q]) => p <= a + 1 + (q > f.to - f.from - 600 ? thin : 0) && q >= b - 1), `${a} to ${b}`).toBe(true);
+      }
+    });
+    /* nobody is left out, also not who wrote for less than a pixel between two pauses */
+    expect(found.size).toBe(many.filter((x) => x.t > f.from).length);
+    /* it goes to the page as it is, without a copy */
+    for (const l of f.lanes) expect(arraysOf(f)).toContain(l.blocks!.buffer);
+  });
+  it("whoever is at work now can be seen over days, also when a step of the curve has only just begun", () => {
+    /* it is a minute past midnight, and the picture shows thirty days: a pixel is 43 minutes */
+    const now = new Date(2026, 11, 29, 0, 1).getTime(), px = 30 * 86_400_000 / 1000;
+    setRows([request({ t: now - 20_000, gen: 300, tps: 100, ctx: 5000 })]);
+    const [a, b] = buildFrame({ ...view(null), period: 30 * 86_400 }, now).lanes[0]!.blocks!;
+    expect((b! - a!) / px).toBeGreaterThan(4.9);
+    /* as far as nobody stands there already */
+    setRows([request({ t: now - 7_200_000, gen: 300, tps: 100 }), request({ t: now - 20_000, gen: 300, tps: 100, ctx: 5000 })]);
+    const two = [...buildFrame({ ...view(null), period: 30 * 86_400 }, now).lanes[0]!.blocks!];
+    expect(two.length).toBe(8);
+    expect(two[4]!).toBeGreaterThanOrEqual(two[1]!);
+  });
+  it("sums nothing up as long as every request can be told apart", () => {
+    setRows(Array.from({ length: 300 }, (_, i) => request({ t: NOW - i * 10_000, gen: 500, tps: 100 })).reverse());
+    const f = buildFrame({ ...view(null), period: 3600 }, NOW);
+    expect([f.refs.length, f.lanes.some((l) => l.blocks)]).toEqual([300, false]);
   });
   it("counts a pause that began before the period from its first moment", () => {
     setRows([request({ t: NOW - 330_000, gen: 100, tps: 100, readSec: 0 }), request({ t: NOW - 279_000, gen: 100, tps: 100, readSec: 0 })]);

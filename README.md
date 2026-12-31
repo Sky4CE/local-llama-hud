@@ -5,12 +5,12 @@ A live dashboard for [llama-server](https://github.com/ggml-org/llama.cpp/tree/m
 [![CI](https://github.com/Sky4CE/local-llama-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/Sky4CE/local-llama-hud/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The dashboard while a chat and its three agents are at work](docs/dashboard.png)
+![The whole dashboard while a chat and its three agents are at work](docs/dashboard.webp)
 
 ## What it shows
 
 - **Speed now and over time**: generating and reading the prompt, for all slots together and for each of them, from the last minute to 60 days
-- **Who is at work**: a timeline of the main chat, its agents and the summaries in between, worked out from the server log
+- **Who is at work**: a timeline of the main chat, its agents and the summaries in between, worked out from the server log. It stands in 3D: everybody is as high as he writes fast and as deep as his text is long. One click shows it flat
 - **The context**: how full it is, who fills it, and for how many more requests there is room
 - **The cache**: how much of every prompt came from it, what had to be read again and why
 - **Speculative decoding**: how many of the guessed tokens were kept
@@ -18,7 +18,17 @@ A live dashboard for [llama-server](https://github.com/ggml-org/llama.cpp/tree/m
 - **The hardware** (optional): GPU, CPU, memory, disk and energy, through LibreHardwareMonitor
 - **History**: every request, totals by hour and by day, and which settings were faster. It stays in your browser
 
-![Speed by context, as large as the window](docs/speed-by-context.png)
+## A closer look
+
+![The large chart as large as the window: a chat, and then its three agents side by side, each on a strip of the ground](docs/large-chart.webp)
+
+The large chart alone in the window (`F`). Everybody stands on a strip of his own: the higher he is, the faster he writes, and the deeper, the longer his text. The blue line behind them is all of them together, the pink band is what was read, and at the bottom lies the context that they fill.
+
+| ![Speed by context: a line for every conversation, over context and time](docs/speed-by-context.webp) | ![Tokens by hour: a bar for every hour of the last weeks](docs/tokens-by-hour.webp) |
+|:---:|:---:|
+| **Speed by context**: how much slower it gets as the text grows, and with company | **Tokens by hour**: what was written and read in every hour of the last 30 days |
+| ![Half an hour in the large chart: a chat that starts its agents again and again](docs/hour.webp) | ![The same half hour in the flat chart](docs/flat.webp) |
+| **A longer time**: who worked when, how fast and with how much text, up to 60 days | **The same, flat**: one click away, and the page remembers what you like better |
 
 ## Quick start
 
@@ -105,7 +115,7 @@ Without `monitor=` nothing about the hardware is asked or shown.
 
 ## Keys
 
-`R` last run, `1`…`9` and `0` periods, `F` only the large chart, `Space` pause, arrows step through time, `+` `-` zoom, `Enter` pin, `Esc` back, `?` all of them. In a large chart the wheel zooms, on the page it does with `Ctrl`.
+`R` last run, `1`…`9` and `0` periods, `F` only the large chart, `Space` pause, arrows step through time, `+` `-` zoom, `Enter` pin, `Esc` back, `?` all of them. In a large chart the wheel zooms, on the page it does with `Ctrl`. `Alt` and a drag turn the timeline in 3D.
 
 ## Privacy
 
@@ -139,7 +149,7 @@ The page is made smaller, but not disguised: `npm run build -- --dev` gives the 
 |---|---|
 | `src/shared` | What both sides need: numbers, formats, the list of sensors, the messages between page and engine (`protocol.ts`) |
 | `src/engine` | Runs in a worker: asks the server and the sensors, reads the log, counts, stores, and works out every picture |
-| `src/ui` | Runs in the page and only draws: `stage.ts` the large chart, `rail.ts` the sensors, `kpis.ts` the tiles, `work.ts` tasks and requests, `slots.ts` slots and counters of the server, `bar.ts` the status bar, `large.ts` and `full.ts` what covers the whole window, `link.ts` what lights up together, `space.ts` the 3D scenes, … |
+| `src/ui` | Runs in the page and only draws: `stage.ts` the large chart, `relief.ts` its lanes in 3D, `rail.ts` the sensors, `kpis.ts` the tiles, `work.ts` tasks and requests, `slots.ts` slots and counters of the server, `bar.ts` the status bar, `large.ts` and `full.ts` what covers the whole window, `link.ts` what lights up together, `space.ts` the 3D scenes, … |
 | `test` | Small tests of what can be tested alone, made-up stories of a client that are played to the whole engine (`stories.test.ts`), and the whole page in a made-up browser (`page-….test.ts`) |
 | `tools` | The build, the look at the page in a real browser, and the demo: `llama.ts` is a made-up llama-server, `computer.ts` its sensors, `scenes.ts` what happens there |
 | `examples` | A start file for the server |

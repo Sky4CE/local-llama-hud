@@ -108,11 +108,13 @@ export class Page {
   }
   async mouse(type: "mouseMoved" | "mousePressed" | "mouseReleased" | "mouseWheel", x: number, y: number, more: Json = {}): Promise<void> { await this.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left", clickCount: 1, ...more }); }
   async click(x: number, y: number): Promise<void> { await this.mouse("mouseMoved", x, y); await this.mouse("mousePressed", x, y); await this.mouse("mouseReleased", x, y); }
-  async drag(x: number, y: number, to: number): Promise<void> {
-    await this.mouse("mouseMoved", x, y);
-    await this.mouse("mousePressed", x, y);
-    for (let k = 1; k <= 6; k++) await this.mouse("mouseMoved", x + (to - x) * k / 6, y, { buttons: 1, button: "left" });
-    await this.mouse("mouseReleased", to, y);
+  async twice(x: number, y: number): Promise<void> { await this.click(x, y); await this.mouse("mousePressed", x, y, { clickCount: 2 }); await this.mouse("mouseReleased", x, y, { clickCount: 2 }); }
+  /** `down` = how much lower it ends. `modifiers` = the keys that are held meanwhile: 1 = Alt. */
+  async drag(x: number, y: number, to: number, down = 0, modifiers = 0): Promise<void> {
+    await this.mouse("mouseMoved", x, y, { modifiers });
+    await this.mouse("mousePressed", x, y, { modifiers });
+    for (let k = 1; k <= 6; k++) await this.mouse("mouseMoved", x + (to - x) * k / 6, y + down * k / 6, { buttons: 1, button: "left", modifiers });
+    await this.mouse("mouseReleased", to, y + down, { modifiers });
   }
   /** One key, by the name that an event of the keyboard gives it. */
   async press(key: string, modifiers = 0): Promise<void> {

@@ -128,8 +128,38 @@ function* pieces(s: Piece, px: number): Generator<[number, number, number]> {
   for (const q of seen) if (q.t - a.t >= size || (q === seen[seen.length - 1] && q.t - a.t >= 300)) { yield [a.t, q.t, (q.n - a.n) / (q.t - a.t) * 1000]; a = q; }
 }
 const personOf = (id: Id | null, boss?: number | null, sum?: boolean | 1): Person => { const w = id === null ? null : whoIs(id, boss, sum); return { id, name: w?.name ?? "", no: w?.no ?? 0 }; };
+/** How many requests a row is, and what each of them had in the context at its end. Without a log several may be one row, and more of them may have come and gone between two looks than
+ * were seen. But nobody had more than was ever seen in a slot, so they were at least so many, and each has an equal part of it. */
+const allOf = (x: Row): number => (x.cached ?? 0) + x.read + x.gen, manyIn = (x: Row): number => (x.ctx ? 1 : Math.max(x.n, x.most ? allOf(x) / x.most : 0)), sizeOf = (x: Row): number => x.ctx || allOf(x) / manyIn(x);
+/** What somebody wrote in every one of these stretches: from his first moment there to his last (`least` ms, so that it can be seen), as fast as he was on average while he did,
+ * and the largest of his texts. */
+function blocksOf(list: readonly Piece[], steps: readonly (readonly [number, number])[], from: number, to: number, least: number): Float32Array<ArrayBuffer> {
+  const n = steps.length, tokens = new Float64Array(n), time = new Float64Array(n), size = new Float64Array(n), first = new Float64Array(n).fill(Infinity), last = new Float64Array(n), out: number[] = [];
+  const all: [a: number, b: number, tps: number, text: number][] = [];
+  for (const { x, g } of list) {
+    if (x) for (const p of partsOf(x)) { if (p.kind === "gen") all.push([p.from, p.to, x.tps, sizeOf(x)]); }
+    else if (g) for (const [a, b, v] of speedSoFar(g, "gen")) all.push([a, b, v, Math.max(g.ctx, g.cached + g.read + g.gen)]);
+  }
+  let i = 0;
+  /* one after the other. Two of one person may run side by side: then that time counts once, and he is as fast as both together, as the line on the wall is */
+  for (const [a, b, tps, text] of all.sort((p, q) => p[0] - q[0])) {
+    while (i < n - 1 && steps[i]![1] <= a) i++;
+    for (let q = i; q < n && steps[q]![0] < b; q++) {
+      const p = Math.max(a, from, steps[q]![0]), e = Math.min(b, to, steps[q]![1]);
+      if (e <= p || !(tps > 0)) continue;
+      tokens[q]! += tps * (e - p); time[q]! += Math.max(0, e - Math.max(p, last[q]!)); size[q] = Math.max(size[q]!, text); first[q] = Math.min(first[q]!, p); last[q] = Math.max(last[q]!, e);
+    }
+  }
+  for (let q = 0; q < n; q++) if (time[q]! > 0) {
+    /* the last step has only just begun: there is room for whoever is at work now in the one before it, as far as nobody stands there */
+    const a = q === n - 1 ? from + (out.at(-3) ?? 0) : Math.max(from, steps[q]![0]), b = Math.min(to, steps[q]![1]), start = Math.max(a, Math.min(first[q]!, b - least));
+    out.push(start - from, Math.min(b, Math.max(last[q]!, start + least)) - from, tokens[q]! / time[q]!, size[q]!);
+  }
+  return Float32Array.from(out);
+}
 function laneData(lanes: Lane[], from: number, to: number, width: number): { lanes: LaneData[]; refs: RequestRef[] } {
-  const refs: RequestRef[] = [], px = (to - from) / Math.max(1, width), few = sumOf(lanes, (l) => l.list.length) <= 4000;
+  const refs: RequestRef[] = [], px = (to - from) / Math.max(1, width), few = sumOf(lanes, (l) => l.list.length) <= 4000, long = isLong(from, to);
+  const steps = long || !few ? [...stretches(from, to, long ? longStep(from, to, width) : STEPS_FINE.find((s) => (to - from) / s <= width / 24) ?? longStep(from, to, width))] : null;
   const out = lanes.map((l): LaneData => {
     const spans: number[] = [], kinds: number[] = [], own: number[] = [], pace: number[] = [];
     const add = (kind: Seg, a: number, b: number, ref: number) => {
@@ -138,7 +168,9 @@ function laneData(lanes: Lane[], from: number, to: number, width: number): { lan
       const n = kinds.length - 1;
       /* what is narrower than a pixel is not drawn piece by piece */
       if (n >= 0 && kinds[n] === kind && a - spans[n * 2 + 1]! < px * 0.6 && (own[n] === ref || !few)) { spans[n * 2 + 1] = b; return; }
-      if (!few && n >= 0 && b - a < px && a - spans[n * 2 + 1]! < px) {
+      /* but a pause that can be seen, or a long prompt, ends when somebody goes on with something else: else nobody would be left on a busy day */
+      const ends = n >= 0 && kinds[n] !== Seg.gen && kinds[n] !== kind && kind <= Seg.hold && spans[n * 2 + 1]! - spans[n * 2]! >= px;
+      if (!few && n >= 0 && !ends && b - a < px && a - spans[n * 2 + 1]! < px) {
         /* every run begins with reading, but most of it is writing */
         if (kind === Seg.gen && spans[n * 2 + 1]! - spans[n * 2]! < px) kinds[n] = kind;
         spans[n * 2 + 1] = b;
@@ -151,16 +183,27 @@ function laneData(lanes: Lane[], from: number, to: number, width: number): { lan
       let ref = -1;
       if (few) {
         ref = refs.length;
-        const { x, g } = s;
-        refs.push(x ? { t: x.t, task: x.task, gen: x.gen, read: x.read, cached: x.cached ?? 0, tps: x.tps, readSec: x.readSec, ctx: x.ctx ?? 0, sec: secondsOf(x), on: false }
-          : { t: g!.from, task: g!.task, gen: g!.gen, read: g!.read, cached: g!.cached, tps: 0, readSec: 0, ctx: g!.ctx, sec: (g!.to - g!.from) / 1000, on: true });
+        const { x, g } = s, many = x ? manyIn(x) : 1;
+        const r: RequestRef = x ? { t: x.t, task: x.task, gen: x.gen, read: x.read, cached: x.cached ?? 0, tps: x.tps, readSec: x.readSec, ctx: x.ctx ?? 0, sec: secondsOf(x), on: false, ...(many > 1 ? { n: many } : {}) }
+          : { t: g!.from, task: g!.task, gen: g!.gen, read: g!.read, cached: g!.cached, tps: 0, readSec: 0, ctx: g!.ctx, sec: (g!.to - g!.from) / 1000, on: true };
+        if (g || s.from < from || s.to > to) {
+          const all = { read: 0, gen: 0, readLater: 0, genLater: 0, before: g?.gen0 ?? 0 };
+          /* what is known of one that runs is known since the last look, not up to now */
+          for (const p of x ? partsOf(x) : g!.parts) if (p.kind === "read" || p.kind === "gen") { all[p.kind] += Math.max(0, (x ? p.to : Math.min(p.to, watch.slotsAt)) - p.from); all[`${p.kind}Later`] += Math.max(0, p.to - Math.max(to, p.from)); }
+          r.whole = all;
+        }
+        refs.push(r);
       }
       if (s.x && !s.x.holds) { const turn = s.from + s.x.readSec * 1000; add(Seg.read, s.from, turn, ref); add(Seg.gen, turn, s.to, ref); }
       else for (const p of s.x ? partsOf(s.x) : s.g!.parts) add(p.kind === "read" ? Seg.read : p.kind === "gen" ? Seg.gen : Seg.hold, p.from, p.to, ref);
-      if (few) for (const [a, b, v] of pieces(s, px)) if (b > from && a < to) pace.push(Math.max(from, a) - from, Math.min(to, b) - from, v);
+      if (few) {
+        const begin = pace.length;
+        for (const [a, b, v] of pieces(s, px)) if (b > from && a < to) pace.push(Math.max(from, a) - from, Math.min(to, b) - from, v);
+        refs[ref]!.looks = [begin, pace.length];
+      }
     }
     const first = l.ids[0] ?? null;
-    return { who: { id: first, name: l.name, no: l.no }, full: l.full, ids: l.ids, spans: Float32Array.from(spans), kinds: Uint8Array.from(kinds), refs: Int32Array.from(own), pace: Float32Array.from(pace), gen: l.gen, ms: l.ms, n: l.n };
+    return { who: { id: first, name: l.name, no: l.no }, full: l.full, ids: l.ids, spans: Float32Array.from(spans), kinds: Uint8Array.from(kinds), refs: Int32Array.from(own), pace: Float32Array.from(pace), gen: l.gen, ms: l.ms, n: l.n, ...(steps ? { blocks: blocksOf(l.list, steps, from, to, 5 * px) } : {}) };
   });
   return { lanes: out, refs };
 }
@@ -522,7 +565,7 @@ export function arraysOf(f: Frame): Transferable[] {
   curve(f.gen.curve); curve(f.read.curve); curve(f.big?.curve); take(f.big?.count); f.big?.parts?.forEach(take);
   for (const s of f.sensors ?? []) curve(s?.curve);
   for (const m of f.minis ?? []) { curve(m.curve); m.parts?.forEach(take); }
-  for (const l of f.lanes) { take(l.spans); take(l.kinds); take(l.refs); take(l.pace); }
+  for (const l of f.lanes) { take(l.spans); take(l.kinds); take(l.refs); take(l.pace); take(l.blocks); }
   take(f.waiting); take(f.context?.sizes); take(f.context?.owners); take(f.context?.limits);
   for (const a of [f.map.ctx, f.map.tps, f.map.steps, f.map.sec, f.map.par, f.map.t, f.map.talk]) take(a);
   return [...out];
