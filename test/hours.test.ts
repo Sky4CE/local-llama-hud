@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { log } from "../src/engine/logfile.ts";
 import { setRows, workBetween } from "../src/engine/rows.ts";
-import { activityTable, hourNow } from "../src/engine/tables.ts";
+import { dayOf, stats } from "../src/engine/stats.ts";
+import { activityTable, dayTable, hourNow } from "../src/engine/tables.ts";
 import type { Row } from "../src/engine/types.ts";
 import { buildFrame } from "../src/engine/view.ts";
 import type { Running } from "../src/engine/work.ts";
@@ -71,6 +72,16 @@ describe("the hours", () => {
     const a = activityTable(at(24, 2)), old = activityTable(at(23, 58));
     expect([a.days[29], a.days[28], old.days[29]]).toEqual([at(24), at(0), at(0)]);
     expect([a.sec[28 * 24 + 23], a.sec[29 * 24], a.tools[29 * 24]].map((v) => Math.round(v!))).toEqual([60, 40, 20]);
+  });
+  it("add up to the days in the table, also with a request that goes on over midnight", () => {
+    /* 20 minutes, then 40 of which the last ten are of the next day, then five */
+    const list = [ran(at(-1), at(-1, 20)), ran(at(-1, 30), at(0, 10)), ran(at(1), at(1, 5))];
+    setRows(list);
+    for (const k of Object.keys(stats.days)) delete stats.days[k];
+    for (const x of list) { const d = dayOf(x.t); d.n++; d.gen += x.gen; d.genSec += x.gen / x.tps; }
+    const a = activityTable(NOW), column = (i: number) => Math.round(a.sec.slice(i * 24, i * 24 + 24).reduce((s, v) => s + v, 0) / 60);
+    expect([column(29), column(28)]).toEqual([15, 50]);
+    expect(dayTable().map((d) => Math.round(d.sec / 60))).toEqual([15, 50]);
   });
 });
 

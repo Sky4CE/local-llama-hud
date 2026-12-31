@@ -8,10 +8,18 @@ import { clearRange, hover, panTime, PERIODS, setHover, setPaused, setPeriod, se
 
 export function listenKeys(): void {
   /* what was clicked with the mouse does not keep the keys: Space is the pause again, Enter pins */
-  document.addEventListener("click", (e) => { const n = e.detail ? (e.target as Element).closest<HTMLElement>("button, summary, tr") : null; if (n && n === document.activeElement) n.blur(); });
+  document.addEventListener("click", (e) => {
+    const n = e.detail ? (e.target as Element).closest<HTMLElement>("button, summary, tr") : null, at = document.activeElement as HTMLElement | null;
+    /* a row that was made anew by the click has given the keys to the one in its place */
+    if (n && (n === at || (!n.isConnected && at?.matches("button, summary, tr")))) at.blur();
+  });
   document.addEventListener("keydown", (e) => {
     const at = e.target as HTMLElement;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable) return;
+    /* [ and ] need Alt or AltGr on many keyboards */
+    const typed = e.altKey && /^[[\]]$/.test(e.key);
+    if (e.defaultPrevented || e.metaKey || (!typed && (e.altKey || e.ctrlKey)) || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable) return;
+    /* another alphabet: the key counts by its place */
+    const key = /^[^\x00-\x7f]$/.test(e.key) ? ({ KeyR: "r", KeyF: "f", BracketLeft: "[", BracketRight: "]" } as Record<string, string>)[e.code] ?? e.key : e.key;
     if (document.querySelector("dialog[open].ask")) { if (e.key === "?") help(); return; }
     /* a card that is as large as the window has no crosshair of its own, and the one behind it is not meant */
     const card = grown(), press = /^(BUTTON|SUMMARY|A)$/.test(at.tagName) || at.getAttribute("role") === "separator", on = (f: () => void) => { e.preventDefault(); f(); }, zoom = (by: number) => on(() => (card?.zoom ? card.zoom(by) : zoomTime(by, 1)));
@@ -27,10 +35,11 @@ export function listenKeys(): void {
     else if (e.key === "+" || e.key === "=") zoom(0.7);
     else if (e.key === "-" || e.key === "_") zoom(1 / 0.7);
     else if (e.key === "Enter" && !press && !card) on(largeOpen() ? pinLarge : pinHere);
-    else if (e.key === "[" || e.key === "]") { if (largeOpen()) on(() => nextLarge(e.key === "[" ? -1 : 1)); }
+    else if (key === "[" || key === "]") { if (largeOpen()) on(() => nextLarge(key === "[" ? -1 : 1)); }
     else if (e.key === "?") on(help);
-    else if (/^[rR]$/.test(e.key)) on(() => setPeriod("run"));
-    else if (/^[fF]$/.test(e.key) && !document.querySelector("dialog[open]")) on(toggleFocus);
-    else if (/^\d$/.test(e.key)) on(() => setPeriod(PERIODS[(Number(e.key) + 9) % 10][0]));
+    else if (/^[rR]$/.test(key)) { if (!card || card.periods) on(() => setPeriod("run")); }
+    else if (/^[fF]$/.test(key) && !document.querySelector("dialog[open]")) on(toggleFocus);
+    /* a card that shows no period does not change it behind itself either */
+    else if (/^\d$/.test(e.key) && (!card || card.periods)) on(() => setPeriod(PERIODS[(Number(e.key) + 9) % 10]![0]));
   });
 }

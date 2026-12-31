@@ -1,5 +1,5 @@
 /* Advice from the collected statistics: looks at the last seven days once a minute. */
-import { DAY, HOUR, median, MINUTE, sumOf } from "../shared/base.ts";
+import { DAY, HOUR, maxOf, median, MINUTE, sumOf } from "../shared/base.ts";
 import { duration, share, short, whole } from "../shared/format.ts";
 import { sensorIndex } from "../shared/sensors.ts";
 import { recordColumn, records } from "./archive.ts";
@@ -33,7 +33,7 @@ export function refreshAdvice(now: number): void {
 export function keptByPosition(list: Row[]): { kept: number[]; steps: number } {
   const own = list.filter((x) => x.steps && x.pos?.length), steps = sumOf(own, (x) => x.steps!);
   if (!steps) return { kept: [], steps: 0 };
-  const kept = Array.from({ length: Math.max(...own.map((x) => x.pos!.length)) }, (_, i) => sumOf(own, (x) => x.pos![i] ?? 0) / steps * 100);
+  const kept = Array.from({ length: maxOf(own, (x) => x.pos!.length) }, (_, i) => sumOf(own, (x) => x.pos![i] ?? 0) / steps * 100);
   while (kept.length > 1 && kept[kept.length - 1]! < 0.5) kept.pop();
   return { kept, steps };
 }

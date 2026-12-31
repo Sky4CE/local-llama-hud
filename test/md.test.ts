@@ -35,6 +35,9 @@ describe("blocks", () => {
   });
   it("reads what is quoted", () => { expect(of("> # T\n> - x\n\nend")).toEqual([{ is: "quote", own: [{ is: "title", level: 1, text: "T" }, { is: "list", from: null, items: [[text("x")]] }] }, text("end")]); });
 });
+describe("a model that repeats one sign without end", () => {
+  it.each([">", "> ", "1. ", "+ "])("'%s'", (sign) => { expect(JSON.stringify(blocks([sign.repeat(6000) + "end"]))).toContain("end"); });
+});
 describe("settledUntil", () => {
   it("ends after the last finished paragraph", () => { expect(settledUntil("one\n\ntwo", 0)).toBe(5); expect(settledUntil("one", 0)).toBe(0); });
   it("does not end inside a code block", () => { expect(settledUntil("a\n\n```\nx\n\ny\n", 0)).toBe(3); expect(settledUntil("a\n\n```\nx\n\ny\n```\n\nb", 0)).toBe(17); });

@@ -12,7 +12,7 @@ rem How many requests run at the same time, such as a main chat and three agents
 set "SLOTS=4"
 rem RAM (MiB) for conversations that wait while others run
 set "CACHE_RAM=8192"
-rem Take a key of your own: everybody in your network who knows it can use the server
+rem Take a key of your own: everybody in your network who knows it can use the server. Letters, digits, - and _ only: other signs mean something to Windows, a comma would make two keys
 set "KEY=change-me"
 rem The server hands out everything in this folder to whoever has the key: keep nothing else in it
 set "LOGDIR=C:\llm\log"

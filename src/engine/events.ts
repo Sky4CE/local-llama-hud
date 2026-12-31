@@ -58,4 +58,5 @@ export function noteRestart(now: number): void {
   if (off && env.writer && now - off.end < 3 * MINUTE) { Object.assign(off, { kind: "restart", level: "info", label: "Server restarted", end: now }); saveEvents(); }
   else logEvent({ kind: "restart", single: true, t: now, level: "info", label: "Server restarted" });
 }
-export function clearEvents(): void { events = []; ongoing.clear(); saveEvents(); }
+/** For all tabs, also from one that does not count: the others hear of it from what is stored. */
+export function clearEvents(): void { events = []; ongoing.clear(); keep(KEYS.events(), events); bump("events"); }

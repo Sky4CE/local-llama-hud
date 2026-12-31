@@ -1,19 +1,19 @@
 /* What the page is to draw: a stretch of time, cut down to the pixels of its charts. */
-import { best, DAY, HOUR, lowerBound, maxOf, median, MINUTE, minOf, sumOf, together, type Span } from "../shared/base.ts";
-import { dayKey } from "../shared/format.ts";
+import { ascending, best, HOUR, lowerBound, maxOf, median, MINUTE, minOf, overlap, sumOf, type Span } from "../shared/base.ts";
+import { dayKey, daysAgo, stretchAround } from "../shared/format.ts";
 import type { BigChart, ContextData, Curve, Facts, Frame, Kpis, LaneData, MapPoint, MiniChart, Person, RequestRef, SensorData, SpeedSide, Usual, View } from "../shared/protocol.ts";
 import { Seg, wholeOf } from "../shared/protocol.ts";
 import { SENSORS } from "../shared/sensors.ts";
 import { keptByPosition, keptSoFar } from "./advice.ts";
 import { archive, recordColumn, records } from "./archive.ts";
-import { contextIn, fullestIn, heldNow, sharedContext, sharedPeak } from "./context.ts";
+import { contextIn, contexts, fullestIn, heldNow, sharedContext, sharedPeak } from "./context.ts";
 import { hasMonitor, versions } from "./env.ts";
 import { column, energyIn, hwTable, sensorGap } from "./hardware.ts";
 import { currentTask } from "./health.ts";
 import { lanesIn, lastRun, type Lane, type Seg as Piece } from "./lanes.ts";
 import { knownUntil, watch, watched } from "./live.ts";
 import { log } from "./logfile.ts";
-import { alone, genSeconds, partsOf, promptOf, rows, rowsDuring, rowsIn, secondsOf, SPEAKS, spansOf, speedParts, startOf, stepRate, STEPS_FROM, stepsOf, workBetween, type SpeedKind, type Work } from "./rows.ts";
+import { alone, genSeconds, newest, partsOf, promptOf, rows, rowsDuring, rowsIn, secondsOf, SPEAKS, spansOf, speedParts, startOf, stepRate, STEPS_FROM, stepsOf, workBetween, type Part, type SpeedKind, type Work } from "./rows.ts";
 import { paceOf } from "./slow.ts";
 import { isLong, speedBetween, speedCurve, speedFacts, speedOf, speedRecord } from "./speed.ts";
 import { stats } from "./stats.ts";
@@ -52,8 +52,7 @@ const curveFrom = (band: boolean): Curve => ({ ...points.copy(), ...(band ? { hi
 const STEPS = [10, 15, 20, 30, 60, 120, 180, 240, 360, 720, 1440, 2880].map((m) => m * MINUTE);
 const longStep = (from: number, to: number, width: number): number => { const most = Math.max(40, Math.min(160, width / 14)); return STEPS.find((s) => (to - from) / s <= most) ?? STEPS[STEPS.length - 1]!; };
 function* stretches(from: number, to: number, size: number): Generator<[number, number]> {
-  const tz = new Date(to).getTimezoneOffset() * MINUTE;
-  for (let k = Math.floor((from - tz) / size); k * size + tz < to; k++) yield [k * size + tz, (k + 1) * size + tz];
+  for (let t = from, last = -Infinity; t < to; t = last) { const [a, b] = stretchAround(t, size); yield [Math.max(a, last), last = b]; }
 }
 function speedLine(kind: SpeedKind, from: number, to: number, width: number): Curve {
   points.clear(); highs.clear(); lows.clear();
@@ -87,11 +86,11 @@ let changeMemo = new Map<string, { at: number; is: Change | null }>();
 function changeOf(kind: SpeedKind, view: View, from: number, to: number, now: number): Change | null {
   const len = to - from, key = kind + len, old = changeMemo.get(key);
   if (view.range || view.period === "run" || len < HOUR) return null;
-  if (old && now - old.at < 20_000) return old.is;
+  if (old && Math.abs(now - old.at) < 20_000) return old.is;
   let is: Change | null = null;
   const count = (a: number, b: number) => rowsIn(a, b).filter(SPEAKS[kind]).length;
   if (historyStart(now) <= from - len * 0.5 && count(from - len, from - 1) >= 10 && count(from, to) >= 10) {
-    const a = speedBetween(speedOf(kind, from, to), from, to), b = speedBetween(speedOf(kind, from - len, from - 1), from - len, from - 1);
+    const a = speedBetween(speedOf(kind, from, to), from, to), was = speedFacts(kind, from - len, from - 1), b = was && was.many < 1.15 ? was.avg : null;
     if (a && b) is = { pct: (a / b - 1) * 100, before: b };
   }
   if (changeMemo.size > 20) changeMemo = new Map();
@@ -99,9 +98,9 @@ function changeOf(kind: SpeedKind, view: View, from: number, to: number, now: nu
   return is;
 }
 function sideOf(kind: SpeedKind, view: View, r: Range, now: number): SpeedSide {
-  const facts = speedFacts(kind, r.from, r.to), last = rows.findLast((x, i) => i > rows.length - 200 && SPEAKS[kind](x)) ?? null;
+  const facts = speedFacts(kind, r.from, r.to), last = newest(200, SPEAKS[kind]) ?? null;
   const v = last && speedParts(last, kind), change = facts && facts.many < 1.15 ? changeOf(kind, view, r.from, r.to, now) : null;
-  return { curve: speedLine(kind, r.from, r.to, view.stage), facts, last: v && v[1] > 0 ? { t: last!.t, v: v[0] / v[1], many: last!.par ?? 1 } : null, change: change?.pct ?? null, before: change?.before ?? null };
+  return { curve: speedLine(kind, r.from, r.to, view.stage), facts, last: v && v[1] > 0 ? { t: last.t, v: v[0] / v[1], many: last.par ?? 1 } : null, change: change?.pct ?? null, before: change?.before ?? null };
 }
 
 /* ── the timeline ── */
@@ -148,7 +147,7 @@ function laneData(lanes: Lane[], from: number, to: number, width: number): { lan
       spans.push(a, b); kinds.push(kind); own.push(ref);
     };
     for (const s of l.list) {
-      if (s.gap) { add(s.gap === "agents" ? Seg.agents : s.gap === "summary" ? Seg.summary : Seg.tools, s.from, s.to, -1); continue; }
+      if (s.gap) { add(s.gap === "agents" ? Seg.agents : s.gap === "summary" ? Seg.summary : Seg.tools, s.from, s.to, few ? -Math.max(1, Math.round(s.to - s.from)) : -1); continue; }
       let ref = -1;
       if (few) {
         ref = refs.length;
@@ -167,23 +166,39 @@ function laneData(lanes: Lane[], from: number, to: number, width: number): { lan
 }
 
 /* ── the shared context ── */
+/** How large it was column by column, if the server had another one in between than it has now. */
+function limitsIn(from: number, step: number, columns: number, limit: number): ContextData["limits"] {
+  const out = new Float32Array(columns).fill(limit), list = rowsIn(from, from + step * columns), own = (x: Row | undefined, before: number): number => (x?.nCtx ? x.nCtx * contexts() : before), at = (t: number): number => Math.min(columns - 1, Math.floor((t - from) / step));
+  let c = 0, was = own(list[0], limit), other = false;
+  for (const x of list) {
+    /* up to the beginning of a request the texts of the one before are still there */
+    for (const begin = at(startOf(x)); c < begin; c++) out[c] = was;
+    was = own(x, was);
+    if (was !== limit) other = true;
+    for (const end = at(x.t); c <= end; c++) out[c] = was;
+  }
+  /* and those of the last one stay until the server is started anew */
+  const next = log.runs.find((r) => r.start !== null && r.start > (list.at(-1)?.t ?? 0))?.start ?? Infinity;
+  for (; c < columns && from + c * step < next; c++) out[c] = was;
+  return other ? out : undefined;
+}
 function contextData(r: Range, width: number, now: number): ContextData | null {
   const columns = Math.max(60, Math.min(700, Math.round(width / 2))), people: Person[] = [], index = new Map<Id | null, number>();
   const at = (id: Id | null, boss?: number | null, sum?: boolean | 1): number => { let i = index.get(id); if (i === undefined) { index.set(id, i = people.length); people.push(personOf(id, boss, sum)); } return i; };
   at(null);
   if (r.to - r.from > 6.1 * HOUR) {
     /* over days only how full it was at most: all slots together where they share it. Of requests from long ago the slot is not known */
-    const sizes = (sharedContext() ? fullestIn(r.from, r.to, columns, now) : null) ?? new Float32Array(columns), owners = new Uint8Array(columns).fill(0), step = (r.to - r.from) / columns;
-    let limit = watch.nCtx;
+    const sizes = fullestIn(r.from, r.to, columns, now) ?? new Float32Array(columns), owners = new Uint8Array(columns).fill(0), step = (r.to - r.from) / columns;
+    let limit = watch.nCtx * contexts();
     for (let i = lowerBound(rows, r.from); i < rows.length && rows[i]!.t < r.to; i++) { const x = rows[i]!, c = Math.min(columns - 1, Math.floor((x.t - r.from) / step)); if (x.ctx && x.ctx > sizes[c]!) sizes[c] = x.ctx; if (!limit) limit = x.nCtx ?? 0; }
     const most = maxOf([...sizes], (v) => v);
-    return most ? { columns, slots: 1, sizes, owners, people: [{ id: null, name: "Largest", no: 0 }], limit, most } : null;
+    return most ? { columns, slots: 1, sizes, owners, people: [{ id: null, name: "Largest", no: 0 }], limit, limits: limitsIn(r.from, step, columns, limit), most } : null;
   }
   const p = contextIn(r.from, r.to, columns, now);
   if (!p) return null;
   const owners = new Uint8Array(p.slots.length * columns);
   p.owners.forEach((list, s) => list.forEach((id, c) => { owners[s * columns + c] = Math.min(255, at(id)); }));
-  return { columns, slots: p.slots.length, sizes: p.sizes, owners, people, limit: p.limit, most: p.most };
+  return { columns, slots: p.slots.length, sizes: p.sizes, owners, people, limit: p.limit, limits: limitsIn(r.from, (r.to - r.from) / columns, columns, p.limit), most: p.most };
 }
 
 /* ── figures ── */
@@ -191,16 +206,19 @@ type Use = [from: number, to: number, kind: 0 | 1 | 2 | 3];
 /** What the time was used for, one after the other. Every moment counts once: writing somewhere, else reading somewhere, else paused, else the
  * client's work. Of all that ran, the small requests that have no line of their own too. */
 function usesOf(r: Range, now: number): Use[] {
-  const steps: [number, number, number][] = [], out: Use[] = [], on = [0, 0, 0];
-  const add = (parts: ReturnType<typeof partsOf>) => { for (const p of parts) { const a = Math.max(r.from, p.from), b = Math.min(r.to, p.to), k = p.kind === "gen" ? 0 : p.kind === "read" ? 1 : 2; if (b > a) steps.push([a, k, 1], [b, k, -1]); } };
-  for (const x of rowsDuring(r.from, r.to)) add(partsOf(x));
+  /* writing, reading, paused: when each of them begins and ends somewhere. Bare numbers are sorted many times faster than lists of lists */
+  const begins: number[][] = [[], [], []], ends: number[][] = [[], [], []], out: Use[] = [], on = [0, 0, 0];
+  const put = (k: 0 | 1 | 2, from: number, to: number) => { const a = Math.max(r.from, from), b = Math.min(r.to, to); if (b > a) { begins[k]!.push(a); ends[k]!.push(b); } }, add = (parts: readonly Part[]) => { for (const p of parts) put(p.kind === "gen" ? 0 : p.kind === "read" ? 1 : 2, p.from, p.to); };
+  for (const x of rowsDuring(r.from, r.to)) if (x.holds) add(partsOf(x)); else { const from = startOf(x), turn = Math.min(x.t, from + x.readSec * 1000); put(1, from, turn); put(0, turn, x.t); }
   for (const g of runningWork(now)) add(g.parts);
-  steps.sort((p, q) => p[0] - q[0]);
-  let was = 0;
-  for (const [at, k, d] of steps) {
+  const turns = [...begins, ...ends].map(ascending), next = [0, 0, 0, 0, 0, 0];
+  for (let was = 0;;) {
+    let at = Infinity;
+    for (let q = 0; q < 6; q++) { const t = turns[q]![next[q]!]; if (t !== undefined && t < at) at = t; }
+    if (at === Infinity) break;
     const kind = on.findIndex((n) => n > 0) as 0 | 1 | 2 | -1, last = out[out.length - 1];
-    if (kind >= 0 && at > was) { if (last && last[2] === kind && last[1] === was) last[1] = at; else out.push([was, at, kind as Use[2]]); }
-    on[k]! += d;
+    if (kind >= 0) { if (last && last[2] === kind && last[1] === was) last[1] = at; else out.push([was, at, kind as Use[2]]); }
+    for (let q = 0; q < 6; q++) while (turns[q]![next[q]!] === at) { next[q]!++; on[q % 3]! += q < 3 ? 1 : -1; }
     was = at;
   }
   for (const g of pausesIn(r, now).gaps) out.push([g.t - g.v * 1000, g.t, 3]);
@@ -227,52 +245,57 @@ function splitOf(uses: Use[], r: Range, now: number, most: number): Pick<BigChar
 /** Seconds in which the server was on, as far as that is known: by its log, by the readings of the hardware and by its
  * requests. Hours in which the computer was off are not hours without work. */
 function knownIn(r: Range, now: number): number {
-  const spans: Span[] = [], to = Math.min(r.to, now), add = (a: number, b: number) => { a = Math.max(a, r.from); b = Math.min(b, to); if (b > a) spans.push([a, b]); };
+  const begins: number[] = [], ends: number[] = [], to = Math.min(r.to, now), add = (a: number, b: number) => { a = Math.max(a, r.from); b = Math.min(b, to); if (b > a) { begins.push(a); ends.push(b); } };
   for (const q of log.runs) if (q.start !== null) add(q.start, q === log.run && log.exact ? now : q.start + q.lastAt);
-  const { t } = records, w = records.cols[0]!;
-  for (let i = records.at(r.from - 5 * MINUTE); i < records.end && t[i]! < r.to; i++) add(t[i]! - w[i]! / 2, t[i]! + w[i]! / 2);
+  /* of the time that the log knows it says itself when the server was on: without the sensors a stored minute tells only that there was a request in it */
+  const { t } = records, w = records.cols[0]!, load = records.cols[recordColumn("hw_gpu_load")]!, told = minOf(log.runs, (q) => q.start ?? Infinity);
+  for (let i = records.at(r.from - 5 * MINUTE); i < records.end && t[i]! - w[i]! / 2 < r.to; i++) if (t[i]! < told || !Number.isNaN(load[i]!)) add(t[i]! - w[i]! / 2, t[i]! + w[i]! / 2);
   add(Math.max(archive.lastT + MINUTE, Math.min(hwTable.first, startedAt)), now);
   for (const x of rowsIn(r.from, r.to)) add(startOf(x), x.t);
-  return together(spans).union / 1000;
+  return overlap(begins, ends).union / 1000;
 }
 /** Since when this page has been watching. */
 const startedAt = Date.now();
 let slowKpi = { key: "", kept: [] as number[], pace: null as number | null, tokens: null as Kpis["tokens"] | null };
 function kpisOf(list: Row[], uses: Use[], context: ContextData | null, r: Range, now: number): Kpis & { busy: number } {
-  const c = currentTask(knownUntil(now)), nCtx = c.task?.nCtx || c.nCtx || watch.nCtx, room = roomOf({ nCtx, ctx: c.task?.ctx ?? c.ctx, grow: c.task?.grow ?? [] }, c.ctx), peak = nCtx ? sharedPeak(list, nCtx) : null, time = timeSplit(uses);
+  const live = r.to >= now - 1500, seen = knownUntil(now), told = live ? heldNow(seen) : null, last = live ? null : list.findLast((x) => x.n === 1 && x.ctx && !x.side) ?? null;
+  /* the server was started again: what the last conversation had in it is gone, and the context may have another size */
+  const gone = !!told && !told.length && !runningWork(seen).length, c = currentTask(seen), nCtx = (!live ? last?.nCtx : gone ? 0 : c.task?.nCtx || c.nCtx) || watch.nCtx, room = roomOf({ nCtx, ctx: c.task?.ctx ?? c.ctx, grow: c.task?.grow ?? [] }, c.ctx), peak = nCtx ? sharedPeak(list, nCtx) : null, time = timeSplit(uses);
   const lost = list.filter((x) => x.lost), by: Record<string, number> = {};
   for (const x of lost) if (x.lost!.why) by[x.lost!.why] = (by[x.lost!.why] ?? 0) + x.lost!.tok;
   const known = list.filter((x) => stepsOf(x)), steps = sumOf(known, (x) => stepsOf(x)!), gen = sumOf(known, (x) => x.gen), sec = sumOf(known, genSeconds), guessed = list.filter((x) => x.acc && x.draft), acc = sumOf(guessed, (x) => x.acc!), drafted = sumOf(guessed, (x) => x.acc! / x.draft! * 100);
   const measured = list.filter((x) => x.hw && x.hw.wh !== null), wh = sumOf(measured, (x) => x.hw!.wh!), key = [versions.rows, versions.stats, r.from, r.to].join();
   if (slowKpi.key !== key) {
     const a = stats.all, today = stats.days[dayKey(now)], days: number[] = [];
-    for (let i = 13; i >= 0; i--) { const d = stats.days[dayKey(now - i * DAY)]; days.push(d ? d.gen + d.read + d.cached : 0); }
+    for (let i = 13; i >= 0; i--) { const d = stats.days[dayKey(daysAgo(i, now))]; days.push(d ? d.gen + d.read + d.cached : 0); }
     slowKpi = { key, kept: keptByPosition(list).kept, pace: paceOf(list), tokens: { gen: 0, read: 0, cached: 0, all: a.gen + a.read + a.cached, allGen: a.gen, allRead: a.read, allCached: a.cached, today: today ? today.gen + today.read + today.cached : 0, since: a.since, days } };
   }
   const away = stats.away.filter((x) => x.from >= r.from - 1000 && x.to <= r.to + 1000), sum = (f: (x: { gen: number; read: number; cached: number | null }) => number) => sumOf(list, f) + sumOf(away, f), cached = sumOf(list, (x) => x.cached || 0);
   /* who has what of it: now, or at the end of a stretch that lies in the past */
-  const live = r.to >= now - 1500, told = live ? heldNow(now) : null, last = live ? null : list.findLast((x) => x.n === 1 && x.ctx && !x.side) ?? null;
   const held = told ? told.map((q) => ({ who: personOf(q.id), size: q.size })) : context && context.columns && context.people[1] ? (() => {
     const out: { who: Person; size: number }[] = [], k = context.sizes.length ? lastColumn(context) : -1;
     if (k >= 0) for (let s = 0; s < context.slots; s++) { const size = context.sizes[s * context.columns + k]!; if (size > 0) out.push({ who: context.people[context.owners[s * context.columns + k]!]!, size }); }
     return out;
   })() : [];
   return {
-    context: { used: (live ? room?.used : last?.ctx) ?? 0, nCtx, left: live ? room?.left ?? null : null, peak: sharedContext() ? Math.min(nCtx, Math.max(peak?.most ?? 0, context?.most ?? 0)) : 0, agents: !!peak?.agents, now: held },
+    context: { used: (live ? (gone ? 0 : room?.used) : last?.ctx) ?? 0, nCtx: nCtx * contexts(), left: live && !gone ? room?.left ?? null : null, peak: sharedContext() ? Math.min(nCtx, Math.max(peak?.most ?? 0, context?.most ?? 0)) : 0, agents: !!peak?.agents, now: held },
     cache: { cached, prompt: cached + sumOf(list, (x) => x.read), lostTok: sumOf(lost, (x) => x.lost!.tok), lostSec: sumOf(lost, (x) => x.lost!.sec), lostN: lost.length, why: best(Object.keys(by), (k) => -by[k]!) ?? "", by },
     draft: { accepted: drafted ? acc / drafted * 100 : null, perStep: steps ? gen / steps : null, steps: sec ? steps / sec : null, pace: slowKpi.pace, each: known.some((x) => x.par), kept: slowKpi.kept.length ? slowKpi.kept : drafted ? keptSoFar() : [], ever: !slowKpi.kept.length },
     time: { gen: time.gen, read: time.read, hold: time.hold, tools: time.tools },
     tokens: { ...slowKpi.tokens!, gen: sum((x) => x.gen), read: sum((x) => x.read), cached: sum((x) => x.cached || 0) },
-    energy: { wh: measured.length ? wh : null, per1k: measured.length ? wh / Math.max(1, sumOf(measured, (x) => x.gen)) * 1000 : null, whPeriod: hasMonitor() ? energyOf(r) : null },
+    energy: { wh: measured.length ? wh : null, per1k: measured.some((x) => x.gen) ? wh / sumOf(measured, (x) => x.gen) * 1000 : null, whPeriod: hasMonitor() ? energyOf(r) : null },
     requests: sumOf(list, (x) => x.n), busy: time.busy,
   };
 }
 const lastColumn = (c: ContextData): number => { for (let k = c.columns - 1; k >= 0; k--) for (let s = 0; s < c.slots; s++) if (c.sizes[s * c.columns + k]! > 0) return k; return -1; };
+/** Half of the longest record. */
+const WIDEST = 2.5 * MINUTE;
 function energyOf(r: Range): number {
   if (!isLong(r.from, r.to) && hwTable.first <= r.from + MINUTE) return energyIn(r.from, r.to);
   const c = records.cols[recordColumn("hw_gpu_power")]!, w = records.cols[0]!;
   let ws = 0;
-  for (let i = records.at(r.from), b = records.at(r.to); i < b; i++) if (!Number.isNaN(c[i]!)) ws += c[i]! * w[i]! / 1000;
+  /* of a minute that is only partly in there, that part */
+  for (let i = records.at(r.from - WIDEST); i < records.end && records.t[i]! - w[i]! / 2 < r.to; i++) if (!Number.isNaN(c[i]!)) ws += c[i]! * Math.max(0, Math.min(r.to, records.t[i]! + w[i]! / 2) - Math.max(r.from, records.t[i]! - w[i]! / 2)) / 1000;
   return ws / 3600 + energyIn(Math.max(r.from, archive.lastT + MINUTE), r.to);
 }
 
@@ -288,28 +311,35 @@ export function sensorData(index: number, r: Range, width: number): SensorData |
   points.clear(); highs.clear(); lows.clear();
   let sum = 0, weight = 0, hi = -Infinity, lo = Infinity, n = 0, last = -Infinity;
   const add = (t: number, v: number, a: number, b: number) => { points.add(t - r.from, v); highs.add(0, a); lows.add(0, b); };
-  let e = records.at(end);
+  const { t: at } = records, starts = (q: number): number => at[q]! - w[q]! / 2, ends = (q: number): number => at[q]! + w[q]! / 2, edge = (q: number, t: number): void => { if (!Number.isNaN(avg[q]!)) add(t, avg[q]!, up[q]!, down[q]!); };
+  let i = records.at(r.from), e = records.at(end);
+  /* a record at the edge counts with the part of it that lies in there */
+  if (i > records.head && ends(i - 1) > r.from) i--;
+  if (e < records.end && starts(e) < end) e++;
   /* the minute in which this page was opened is told better by its readings */
-  if (!long) while (e > records.head && records.t[e - 1]! + w[e - 1]! / 2 > hwTable.first) e--;
-  for (let i = records.at(r.from); i < e;) {
-    const k = Math.floor((records.t[i]! - r.from) / step);
+  if (!long) while (e > i && ends(e - 1) > hwTable.first) e--;
+  if (i < e && starts(i) <= r.from) { edge(i, r.from); last = at[i]!; }
+  while (i < e) {
+    const k = Math.floor((at[i]! - r.from) / step);
     let cs = 0, cw = 0, chi = -Infinity, clo = Infinity, t = 0, m = 0;
-    for (; i < e && Math.floor((records.t[i]! - r.from) / step) === k; i++) {
+    for (; i < e && Math.floor((at[i]! - r.from) / step) === k; i++) {
       if (Number.isNaN(avg[i]!)) continue;
-      cs += avg[i]! * w[i]!; cw += w[i]!; chi = Math.max(chi, up[i]!); clo = Math.min(clo, down[i]!); t += records.t[i]!; m++;
-      if (m === 1 && records.t[i]! - last > w[i]! * 2.2 + step && points.n) add(records.t[i]!, NaN, NaN, NaN);
-      last = records.t[i]!;
+      const ms = Math.min(end, ends(i)) - Math.max(r.from, starts(i));
+      cs += avg[i]! * ms; cw += ms; chi = Math.max(chi, up[i]!); clo = Math.min(clo, down[i]!); n++;
+      if (at[i]! - last > w[i]! * 2.2 + step && points.n && !m) add(at[i]!, NaN, NaN, NaN);
+      last = at[i]!;
+      if (at[i]! >= r.from && at[i]! < end) { t += at[i]!; m++; }
     }
-    if (!m) continue;
-    add(t / m, cs / cw, chi, clo);
-    sum += cs; weight += cw; hi = Math.max(hi, chi); lo = Math.min(lo, clo); n += m;
+    if (m) add(t / m, cs / cw, chi, clo);
+    if (cw) { sum += cs; weight += cw; hi = Math.max(hi, chi); lo = Math.min(lo, clo); }
   }
+  if (n && ends(e - 1) >= end) edge(e - 1, end);
   const since = long ? archive.lastT + MINUTE : hwTable.first, recent = since < r.to ? summary(hwTable, column(s.id), since, r.to, sensorGap()) : null;
   if (recent) {
-    const own = decimate(hwTable, column(s.id), since, r.to, Math.max(1, width * (r.to - since) / (r.to - r.from)), sensorGap(), new Points());
-    if (since - last > 3 * MINUTE && points.n) add(since, NaN, NaN, NaN);
+    const own = decimate(hwTable, column(s.id), since, r.to, Math.max(1, width * (r.to - since) / (r.to - r.from)), sensorGap(), new Points()), begins = Math.max(since, since + (own.t[0] ?? 0));
+    if (begins - last > 3 * MINUTE && points.n) add(begins, NaN, NaN, NaN);
     for (let i = 0; i < own.n; i++) add(since + own.t[i]!, own.v[i]!, own.v[i]!, own.v[i]!);
-    const ms = r.to - since;
+    const ms = r.to - begins;
     sum += recent.avg * ms; weight += ms; hi = Math.max(hi, recent.hi); lo = Math.min(lo, recent.lo); n += recent.n;
   }
   return n ? { curve: curveFrom(true), facts: { avg: sum / weight, hi, lo, n } } : null;
@@ -364,7 +394,7 @@ const PER_REQUEST: Record<string, PerRequest> = {
   cache: { of: (x) => (x.side || !promptOf(x) || x.cached === null ? null : x.cached / promptOf(x) * 100), mean: (l) => ratio(l, (x) => x.cached || 0, promptOf, 100) },
   draft: { of: (x) => (x.side ? null : x.draft), mean: (l) => ratio(l, (x) => x.acc ?? 0, (x) => (x.acc && x.draft ? x.acc / x.draft : 0), 1) },
   steps: { of: (x) => (x.gen >= STEPS_FROM && alone(x) ? stepRate(x) : null), mean: (l) => ratio(l, (x) => stepsOf(x) ?? 0, genSeconds) },
-  energy: { of: (x) => (x.hw?.wh ? x.hw.wh / x.gen * 1000 : null), mean: (l) => ratio(l, (x) => x.hw!.wh!, (x) => x.gen, 1000) },
+  energy: { of: (x) => (x.hw?.wh ? x.hw.wh / x.gen * 1000 : null), mean: (l) => { const m = l.filter((x) => x.hw?.wh); return ratio(m, (x) => x.hw!.wh!, (x) => x.gen, 1000); } },
 };
 interface Value { t: number; v: number; x?: Row }
 const meanOf = (p: PerRequest | undefined, list: Value[]): number => (p?.mean ? p.mean(list.map((q) => q.x!)) : sumOf(list, (q) => q.v) / list.length);
@@ -404,7 +434,7 @@ function bigChart(id: string, r: Range, width: number, now: number, uses: Use[])
   /* a pause belongs to the request that ended it */
   const all: Value[] = p ? rowsIn(r.from, r.to).flatMap((x) => { const v = p.of(x); return v !== null && Number.isFinite(v) ? [{ t: x.t, v, x }] : []; }) : pausesIn(r, now).gaps;
   if (!all.length) return empty(id);
-  const facts: Facts = { avg: meanOf(p, all), hi: maxOf(all, (q) => q.v), lo: minOf(all, (q) => q.v), n: all.length };
+  const facts: Facts = { avg: p?.mean ? p.mean(id === "steps" ? all.map((q) => q.x!) : rowsIn(r.from, r.to)) : meanOf(p, all), hi: maxOf(all, (q) => q.v), lo: minOf(all, (q) => q.v), n: all.length };
   if (!isLong(r.from, r.to) && all.length <= width / 6) return { id, kind: all.length <= width / 18 ? "stems" : "dots", curve: { t: Float32Array.from(all, (q) => q.t - r.from), v: Float32Array.from(all, (q) => q.v) }, facts, step: 0 };
   /* thousands of dots are only a cloud: equal stretches of time with their average (or sum), lowest and highest value */
   const size = isLong(r.from, r.to) ? longStep(r.from, r.to, width) : STEPS_FINE.find((s) => (r.to - r.from) / s <= 160)!, count: number[] = [];
@@ -426,8 +456,8 @@ const STEPS_FINE = [5, 10, 15, 30, 60, 120, 300].map((s) => s * 1000);
 export function tilesOf(list: Row[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const id of MINI) if (PER_REQUEST[id]) {
-    const p = PER_REQUEST[id]!, all: Value[] = list.flatMap((x) => { const v = p.of(x); return v !== null && Number.isFinite(v) ? [{ t: x.t, v, x }] : []; });
-    if (all.length) out[id] = id === "context" ? maxOf(all, (q) => q.v) : p.mean ? meanOf(p, all) : sumOf(all, (q) => q.v);
+    const p = PER_REQUEST[id], all: Value[] = list.flatMap((x) => { const v = p.of(x); return v !== null && Number.isFinite(v) ? [{ t: x.t, v, x }] : []; });
+    if (all.length) out[id] = id === "context" ? maxOf(all, (q) => q.v) : p.mean ? p.mean(list) : sumOf(all, (q) => q.v);
   }
   return out;
 }
@@ -453,7 +483,7 @@ const small = { at: 0, sign: "" };
 /** They move on once a second at most, and at once when there is something new. */
 function minisOf(view: View, r: Range, now: number, uses: Use[]): MiniChart[] | null {
   const sign = [view.period, view.range?.from, view.range?.to, versions.rows].join();
-  if (sign === small.sign && now - small.at < 900) return null;
+  if (sign === small.sign && Math.abs(now - small.at) < 900) return null;                 /* the clock may be set back */
   Object.assign(small, { at: now, sign });
   return MINI.filter((id) => id !== "energy" || hasMonitor()).map((id): MiniChart => (id === "split" ? { id, ...splitOf(uses, r, knownUntil(now), MINI_MOST) } as MiniChart : miniOf(id, r)));
 }
@@ -470,17 +500,19 @@ function waitingIn(r: Range): Float32Array<ArrayBuffer> {
 const sensed = { at: 0, sign: "" };
 function sensorsOf(view: View, r: Range, now: number): Frame["sensors"] {
   const sign = [view.period, view.range?.from, view.range?.to, view.spark].join();
-  if (r.live && sign === sensed.sign && now - sensed.at < (r.to - r.from > 2 * MINUTE ? 900 : 450)) return null;
+  if (r.live && sign === sensed.sign && Math.abs(now - sensed.at) < (r.to - r.from > 2 * MINUTE ? 900 : 450)) return null;
   Object.assign(sensed, { at: now, sign });
   return hasMonitor() ? SENSORS.map((_s, i) => sensorData(i, r, view.spark)) : [];
 }
 export function buildFrame(view: View, now: number): Frame {
   const r = rangeOf(view, now), list = rowsIn(r.from, r.to), only = view.only === null ? list : list.filter((x) => x.conv === view.only), seen = knownUntil(now), all = lanesIn(r.from, r.to, seen), uses = usesOf(r, seen), context = contextData(r, view.stage, seen), k = kpisOf(list, uses, context, r, now);
-  const { lanes, refs } = laneData(all, r.from, r.to, view.stage), { busy, ...kpis } = k;
+  const { lanes, refs } = laneData(all, r.from, r.to, view.stage), { busy, ...kpis } = k, names = new Map(all.flatMap((l) => l.ids.map((id) => [id, l.name])));
+  /* two chats are Main 1 and Main 2 there, so they are that everywhere in this picture */
+  for (const p of [...(context?.people ?? []), ...kpis.context.now.map((q) => q.who)]) if (p.id !== null && p.name === "Main") p.name = names.get(p.id) ?? p.name;
   return {
     type: "frame", from: r.from, to: r.to, live: r.live, long: isLong(r.from, r.to), label: r.label, run: view.period === "run" && !view.range, first: historyStart(now), view: [view.period, view.range?.from, view.range?.to].join(),
     gen: sideOf("gen", view, r, now), read: sideOf("read", view, r, now),
-    lanes, refs, context, waiting: waitingIn(r), busy, known: Math.max(busy, knownIn(r, seen)), people: new Set(list.filter((x) => x.conv && !x.side).map((x) => x.conv)).size,
+    lanes, refs, context, waiting: waitingIn(r), busy, known: Math.max(busy, knownIn(r, seen)),
     kpis, sensors: sensorsOf(view, r, now), minis: minisOf(view, r, now, uses), map: mapOf(only), big: view.big && bigChart(view.big.id, r, view.big.width, seen, uses),
   };
 }
@@ -491,7 +523,7 @@ export function arraysOf(f: Frame): Transferable[] {
   for (const s of f.sensors ?? []) curve(s?.curve);
   for (const m of f.minis ?? []) { curve(m.curve); m.parts?.forEach(take); }
   for (const l of f.lanes) { take(l.spans); take(l.kinds); take(l.refs); take(l.pace); }
-  take(f.waiting); take(f.context?.sizes); take(f.context?.owners);
+  take(f.waiting); take(f.context?.sizes); take(f.context?.owners); take(f.context?.limits);
   for (const a of [f.map.ctx, f.map.tps, f.map.steps, f.map.sec, f.map.par, f.map.t, f.map.talk]) take(a);
   return [...out];
 }

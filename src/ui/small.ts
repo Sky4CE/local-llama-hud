@@ -11,7 +11,7 @@ type Pip = { requestWindow: (o: { width: number; height: number }) => Promise<Wi
 const pip = (window as unknown as { documentPictureInPicture?: Pip }).documentPictureInPicture;
 export const canFloat = !!pip;
 export const small = { win: null as Window | null, changed: new Signal() };
-const CSS = `html,body{margin:0;height:100%;background:#111821;color:#a3b1c2;overflow:hidden;cursor:default;user-select:none;font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+const CSS = `[hidden]{display:none!important}html,body{margin:0;height:100%;background:#111821;color:#a3b1c2;overflow:hidden;cursor:default;user-select:none;font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
 #s{box-sizing:border-box;height:100%;padding:6px 10px 7px;display:flex;flex-direction:column;gap:3px}#s.warn{background:#2b230f}#s.bad{background:#3a1418}
 .r{display:flex;align-items:center;gap:7px;white-space:nowrap;min-width:0}.r b{color:#e8edf4;font-weight:600}.r .rd{color:#f09cc0}.r .end{margin-left:auto;overflow:hidden;text-overflow:ellipsis}
 .led{flex:none;width:8px;height:8px;border-radius:50%;background:#5d6b7d}.led.on{background:#3fb950}.warn .led{background:#e0a03a}.bad .led{background:#f85149}
@@ -25,18 +25,17 @@ p.box.append(h("div", { class: "r" }, p.led, p.state, p.read, p.what), h("div", 
 const NAMES = { idle: "Idle", generating: "Generating", reading: "Reading", working: "At work" };
 function draw(): void {
   const l = state.live;
-  if (l) { past.push({ t: l.now, g: l.gen ?? NaN, r: l.read ?? NaN }); while (past.length && past[0].t < l.now - 120_000) past.shift(); }
+  if (l) { past.push({ t: l.now, g: l.gen ?? NaN, r: l.read ?? NaN }); while (past.length && past[0]!.t < l.now - 120_000) past.shift(); }
   if (!small.win || !l) return;
   /* the large figure is always that of writing; reading has a place of its own beside the state */
-  const v = l.gen, writes = l.slots.some((s) => s.state === "gen");
+  const off = state.paused, v = off ? null : l.gen, writes = !off && l.slots.some((s) => s.state === "gen");
   p.box.className = l.health.level;
-  p.led.className = "led" + (l.phase === "idle" ? "" : " on");
-  setText(p.state, l.health.label || NAMES[l.phase]);
-  setText(p.what, l.health.label ? l.health.sub : l.activity);
-  setText(p.read, l.read === null ? "" : (l.phase === "reading" ? "" : "reading ") + fmtRate(l.read) + " tok/s");
+  p.led.className = "led" + (off || l.phase === "idle" ? "" : " on");
+  setText(p.state, off ? "Paused" : l.health.label || NAMES[l.phase]);
+  setText(p.what, off ? "" : l.health.label ? l.health.sub : l.activity);
+  setText(p.read, off || l.read === null ? "" : (l.phase === "reading" ? "" : "reading ") + fmtRate(l.read) + " tok/s");
   /* while nothing is written the speed of the last request, in grey */
-  const last = state.frame?.gen.last;
-  setText(p.speed, v !== null ? fmtRate(v) : writes ? "…" : last ? fmtRate(last.v) : "0");
+  setText(p.speed, v !== null ? fmtRate(v) : writes ? "…" : l.last ? fmtRate(l.last) : "0");
   p.speed.style.color = v === null ? "#5d6b7d" : "";
   const dpr = small.win.devicePixelRatio || 1, w = p.chart.clientWidth, height = p.chart.clientHeight, ctx = p.chart.getContext("2d")!;
   if (w && height) {
@@ -49,11 +48,12 @@ function draw(): void {
       ctx.beginPath(); trace(ctx, c, x, y); ctx.strokeStyle = color; ctx.lineWidth = key === "g" ? 1.5 : 1; ctx.stroke();
     }
   }
-  const k = state.frame?.kpis.context, used = k ? Math.max(k.used, k.now.reduce((a, q) => a + q.size, 0)) : 0, part = k?.nCtx ? used / k.nCtx : 0, n = heatOf(part, [0.75, 0.85, 0.92, 0.98]);
+  /* not from the picture of the page: that stands still while nobody looks at it, or is one of the past */
+  const part = l.room ? l.held / l.room : 0, n = heatOf(part, [0.75, 0.85, 0.92, 0.98]);
   setText(p.room, "Context " + (part ? share(part * 100) : "—"));
-  setText(p.left, k?.nCtx ? `${short(used)} of ${short(k.nCtx)}` : "");
+  setText(p.left, l.room ? `${short(l.held)} of ${short(l.room)}` : "");
   p.bar.style.width = part * 100 + "%";
-  p.bar.style.background = n ? HEAT[n - 1] : "";
+  p.bar.style.background = n ? HEAT[n - 1]! : "";
   const r = state.hardware?.reading;
   p.gpu.hidden = !r;
   if (r) p.gpu.replaceChildren(h("span", null, "GPU"), ...([["hw_gpu_load", "%"], ["hw_gpu_temp", " °C"], ["hw_gpu_power", " W"], ["hw_vram", " GB"]] as const).map(([id, unit]) => { const s = SENSORS.find((q) => q.id === id)!, q = r[s.key] as number | null; return h("span", { style: `color:${heatColor(q, s.heat?.(r), "#e8edf4")}` }, q === null ? "" : q.toFixed(s.digits ?? 0) + unit); }));
@@ -74,4 +74,4 @@ export async function toggleSmall(): Promise<void> {
   } catch { /* not allowed right now */ }
   small.changed.tell();
 }
-if (canFloat) on.live.on(draw);
+if (canFloat) { on.live.on(draw); on.pause.on(draw); }

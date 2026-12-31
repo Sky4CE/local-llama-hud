@@ -6,7 +6,7 @@ import { lowerBound, MINUTE } from "../shared/base.ts";
 import { slotsFresh, watch } from "./live.ts";
 import { log } from "./logfile.ts";
 import type { Options } from "./options.ts";
-import { promptOf, rows, startOf } from "./rows.ts";
+import { newest, promptOf, rows, startOf } from "./rows.ts";
 import { stats } from "./stats.ts";
 import type { Id, Row } from "./types.ts";
 import { whoRuns } from "./who.ts";
@@ -14,6 +14,10 @@ import { runningWork } from "./work.ts";
 
 /** One context for all slots (--kv-unified): the log says so, or the start file. */
 export const sharedContext = (): boolean => !!log.run && !!(log.run.unified || log.run.args?.["kv-unified"]);
+
+/** How many contexts of the size that a slot tells there are: one for all slots, or one for each of them (-np without --kv-unified). Where the log does not say it, it shows
+ * as soon as the slots hold more together than one of them could. */
+export const contexts = (): number => (!sharedContext() && (log.run?.unified === false || watch.apart) ? Math.max(1, watch.count) : 1);
 
 /** Whether the server empties idle slots: it needs one context for all and a cache in RAM to move the texts to. */
 const empties = (unified: boolean, args: Options | null | undefined): boolean => (unified || !!args?.["kv-unified"]) && args?.["cache-ram"] !== "0" && !args?.["no-cache-idle-slots"];
@@ -25,7 +29,7 @@ function clearsIdle(id: string | undefined): boolean {
 }
 
 /** The text of one request in its slot: what it found there, read and wrote; then it stays. */
-interface Held { task: number | null; slot: number; from: number; mid: number; end: number; to: number; found: number; prompt: number; size: number; id: Id | null; log: string | undefined; /** Paused: its text is out of the context until it is read again, which takes the last part of the pause; pace = tokens per ms. */ holds?: [number, number][]; pace?: number }
+interface Held { task: number | null; slot: number; from: number; mid: number; end: number; to: number; found: number; prompt: number; size: number; id: Id | null; log: string | undefined; /** How large the context was then: another start may have had another one. */ nCtx: number; /** Paused: its text is out of the context until it is read again, which takes the last part of the pause; pace = tokens per ms. */ holds?: [number, number][]; pace?: number; /** What there is of it now, if that is not all. */ now?: number }
 export interface ContextPicture {
   /** Tokens by column and slot, as a share of nothing: slots × columns. */
   sizes: Float32Array<ArrayBuffer>; owners: (Id | null)[][]; slots: number[]; columns: number; limit: number; most: number;
@@ -39,12 +43,21 @@ function textsIn(from: number, to: number, now: number): Texts | null {
   for (let i = lowerBound(rows, from - LOOK_BACK); i < rows.length && rows[i]!.t < to + 60 * MINUTE; i++) { const x = rows[i]!; if (x.n === 1 && x.ctx && x.slot !== null && x.slot !== undefined && startOf(x) < to) list.push(x); }
   const bySlot = new Map<number, Held[]>(), add = (h: Held) => { const l = bySlot.get(h.slot); if (l) l.push(h); else bySlot.set(h.slot, [h]); };
   for (const x of list) {
-    const start = startOf(x), h: Held = { task: x.task ?? null, slot: x.slot!, from: start, mid: Math.min(x.t, start + x.readSec * 1000), end: x.t, to: Infinity, found: x.cached || 0, prompt: promptOf(x), size: x.ctx!, id: x.side ? null : x.conv ?? null, log: x.log };
-    if (x.holds) { h.holds = x.holds; h.pace = x.read / Math.max(1, x.readSec * 1000); }
+    const start = startOf(x), h: Held = { task: x.task ?? null, slot: x.slot!, from: start, mid: Math.min(x.t, start + x.readSec * 1000), end: x.t, to: Infinity, found: x.cached || 0, prompt: promptOf(x), size: x.ctx!, id: x.side ? null : x.conv ?? null, log: x.log, nCtx: x.nCtx ?? 0 };
+    /* what it had to read again is known with the time that this took; its own prompt may have been read far more slowly, beside others */
+    if (x.holds) { h.holds = x.holds; h.pace = x.lost?.why === "full" && x.lost.sec ? x.lost.tok / (x.lost.sec * 1000) : x.read / Math.max(1, x.readSec * 1000); }
     add(h);
   }
   const work = runningWork(now), who = whoRuns(work, now);
-  for (const g of work) if (g.from <= to) { const size = g.held ? 0 : g.ctx || g.cached + g.read + g.gen, read = g.parts.filter((p) => p.kind === "read").at(-1); add({ task: g.task, slot: g.slot, from: g.from, mid: g.gen && read ? read.to : g.to, end: g.to, to: Infinity, found: g.held ? 0 : g.cached, prompt: g.gen ? Math.max(0, size - g.gen) : size, size, id: who.get(g)?.side ? null : who.get(g)?.id ?? null, log: g.run?.id }); }
+  for (const g of work) if (g.from <= to) {
+    /* the log tells its pauses, and the slot the one that goes on */
+    const start = g.run?.start ?? 0, readMs = g.parts.reduce((ms, p) => (p.kind === "read" ? ms + p.to - p.from : ms), 0), pace = g.read / Math.max(1, readMs), holds = (g.open?.holds ?? []).map((q): [number, number] => [start + q.from, start + (q.to ?? Infinity)]);
+    if (g.held && holds.at(-1)?.[1] !== Infinity) holds.push([watch.slots.get(g.slot)?.movedAt ?? now, Infinity]);
+    const waits = holds.at(-1)?.[1] === Infinity, size = waits ? g.most : g.ctx || g.cached + g.read + g.gen;
+    /* it is being read again: so much is there, and so long the rest still takes */
+    if (waits && g.ctx) holds.at(-1)![1] = now + (g.most - g.ctx) / (pace || Infinity);
+    add({ task: g.task, slot: g.slot, from: g.from, mid: g.gen && readMs ? g.from + readMs : g.to, end: g.to, to: Infinity, found: g.cached, prompt: g.gen ? Math.max(0, size - g.gen) : size, size, id: who.get(g)?.side ? null : who.get(g)?.id ?? null, log: g.run?.id, nCtx: watch.nCtx, ...(holds.length ? { holds, pace } : {}), ...(waits ? { now: g.ctx } : {}) });
+  }
   if (!bySlot.size) return null;
   const limit = watch.nCtx || list[list.length - 1]?.nCtx || 0, known = new Map(log.runs.map((r) => [r.id, r]));
   const starts = log.runs.filter((r) => r.start !== null).map((r) => r.start!), clears = new Map<string | undefined, boolean>();
@@ -61,15 +74,17 @@ function textsIn(from: number, to: number, now: number): Texts | null {
       if (again !== undefined) h.to = Math.min(h.to, again);     /* started again: empty */
       const run = h.log ? known.get(h.log) : undefined;
       if (run && h.task !== null) h.to = Math.min(h.to, h.end + Math.min(run.gone.get(h.task) ?? Infinity, clears.get(h.log) ? run.idle.get(h.task) ?? Infinity : Infinity));
+      /* a request that runs and of which the log has not told yet, for that is read only every few seconds */
+      if (clears.get(h.log)) for (const g of work) if (!g.open && g.slot !== slot && g.from >= h.end) h.to = Math.min(h.to, g.from);
       if (guessed(h)) for (let k = lowerBound(begins, h.end); k < begins.length && begins[k]!.t < h.to; k++) if (begins[k]!.slot !== slot) { h.to = begins[k]!.t; break; }
     });
   }
   const slots = [...bySlot.keys()].sort((a, b) => a - b);
-  return { slots, held: slots.map((s) => bySlot.get(s)!), limit, shared: sharedContext() || !log.run };
+  return { slots, held: slots.map((s) => bySlot.get(s)!), limit: limit * contexts(), shared: contexts() === 1 };
 }
 /** How much of a text is in its slot at a moment. */
 function sizeAt(h: Held, time: number): number {
-  if (time >= h.end) return h.size;
+  if (time >= h.end) return h.now ?? h.size;
   const { holds } = h;
   if (!holds) return time <= h.mid ? part(h.found, h.prompt, time - h.from, h.mid - h.from) : part(h.prompt, h.size, time - h.mid, h.end - h.mid);
   /* the time of a pause does not count: it goes on where it was */
@@ -83,6 +98,7 @@ function heldAt({ held: all, limit, shared }: Texts, moments: ArrayLike<number>,
   const at = all.map(() => 0), out = { sizes: all.map(() => 0), who: all.map((): Id | null => null), sum: 0 }, idle: { s: number; end: number }[] = [];
   for (let i = 0; i < moments.length; i++) {
     const time = moments[i]!;
+    let most = 0;
     out.sum = idle.length = 0;
     for (let s = 0; s < all.length; s++) {
       const held = all[s]!;
@@ -90,10 +106,21 @@ function heldAt({ held: all, limit, shared }: Texts, moments: ArrayLike<number>,
       const h = held[at[s]!], on = h && h.from <= time;
       out.who[s] = on ? h.id : null;
       out.sum += out.sizes[s] = on ? sizeAt(h, time) : 0;
+      if (on) most = Math.max(most, h.nCtx);
       if (on && time >= h.end) idle.push({ s, end: h.end });
     }
+    most ||= limit;
     /* older texts of idle slots have to go when the room is needed: the log tells it, but not that of long ago */
-    if (shared && limit && out.sum > limit) for (const { s } of idle.sort((a, b) => a.end - b.end)) { if (out.sum <= limit) break; out.sum -= out.sizes[s]!; out.sizes[s] = 0; }
+    if (shared && most && out.sum > most) for (const { s } of idle.sort((a, b) => a.end - b.end)) { if (out.sum <= most) break; out.sum -= out.sizes[s]!; out.sizes[s] = 0; }
+    /* and one that is paused comes back only as far as there is room: when exactly it is read again the log does not say */
+    if (shared && most && out.sum > most) all.forEach((held, s) => {
+      if (!held[at[s]!]?.holds?.some(([a, b]) => time > a && time < b)) return;
+      const more = Math.min(out.sizes[s]!, Math.max(0, out.sum - most));
+      out.sum -= more;
+      out.sizes[s]! -= more;
+    });
+    /* what is still too much comes from reckoning with averages */
+    if (shared && most && out.sum > most) { const part = most / out.sum; out.sizes.forEach((v, s) => { out.sizes[s] = v * part; }); out.sum = most; }
     tell(out, i);
   }
 }
@@ -128,7 +155,7 @@ export function heldNow(now: number): { id: Id | null; size: number }[] | null {
   if (!slotsFresh(now) || !watch.holds.size) return null;
   const work = runningWork(now), who = whoRuns(work, now), out: { id: Id | null; size: number }[] = [];
   for (const [slot, size] of watch.holds) {
-    const g = work.find((q) => q.slot === slot && watch.slots.has(slot)), x = g ? undefined : rows.findLast((q, i) => i > rows.length - 400 && q.slot === slot && q.log === log.run?.id);
+    const g = work.find((q) => q.slot === slot && watch.slots.has(slot)), x = g ? undefined : newest(400, (q) => q.slot === slot && q.log === log.run?.id);
     if (size > 0) out.push({ id: g ? (who.get(g)?.side ? null : who.get(g)?.id ?? null) : x && !x.side ? x.conv ?? null : null, size });
   }
   return out;

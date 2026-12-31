@@ -1,7 +1,7 @@
 /* GPU, CPU, memory and disk of the server, from LibreHardwareMonitor running there with its web server turned
  * on (Options → Remote Web Server). Its address is given in the page's own address: &monitor=http://<server>:8085.
  * Without it nothing is asked and nothing is shown. The API key of llama-server is never sent there. */
-import { MINUTE } from "../shared/base.ts";
+import { HOUR, maxOf, median, MINUTE } from "../shared/base.ts";
 import { SENSOR_COUNT, SENSORS, sensorIndex, type Reading } from "../shared/sensors.ts";
 import { env, pollEvery } from "./env.ts";
 import { summary, Table } from "./table.ts";
@@ -16,22 +16,30 @@ export const hw = {
   seenAt: 0, retryAt: 0, failed: false, fails: 0, keptAt: 0, thinnedAt: 0,
 };
 let kept: (number | null)[] = [];
+/** How far apart they were when it was asked less often, and until when there are still some of those. */
+const slower = { ms: 0, until: 0 };
+/** To be called before it is asked in another interval, and when the readings of an earlier visit are there. */
+export function noteSpacing(now: number): void {
+  const { t, head, end } = hwTable, usual = median(Array.from({ length: Math.min(50, Math.max(0, end - head - 1)) }, (_, i) => t[end - 1 - i]! - t[end - 2 - i]!)) ?? 0;
+  if (usual > slower.ms || now > slower.until) Object.assign(slower, { ms: usual, until: now + 6 * HOUR });
+}
 /** Longer silence than this is a hole in the data. */
-export const sensorGap = (): number => Math.max(6000, pollEvery() * 3);
+export const sensorGap = (): number => Math.max(6000, pollEvery() * 3, Date.now() < slower.until ? slower.ms * 3 : 0);
 
 interface Node_ { HardwareId?: string; SensorId?: string; Text?: string; Type?: string; Value?: string; RawValue?: unknown; Children?: Node_[] }
 /** Releases send text ("31,5 GB"), newer builds numbers (memory in bytes). */
 export function flatten(root: Node_): Sensor[] {
   const out: Sensor[] = [];
-  const walk = (node: Node_, id: string, device: string) => {
+  /* an older one does not say which node is a device: there it is the one above the group of the sensor */
+  const walk = (node: Node_, id: string, device: string, above: readonly string[]) => {
     if (node.HardwareId) { id = node.HardwareId; device = node.Text ?? ""; }
     if (node.SensorId) {
       const value = valueOf(node);
-      if (value !== null) out.push({ hw: id || node.SensorId.split("/").slice(0, -2).join("/"), device, text: node.Value ?? "", type: node.Type ?? "", name: node.Text ?? "", value });
+      if (value !== null) out.push({ hw: id || node.SensorId.split("/").slice(0, -2).join("/"), device: device || (above.at(-2) ?? ""), text: node.Value ?? "", type: node.Type ?? "", name: node.Text ?? "", value });
     }
-    for (const c of node.Children ?? []) walk(c, id, device);
+    for (const c of node.Children ?? []) walk(c, id, device, [...above, node.Text ?? ""]);
   };
-  walk(root, "", "");
+  walk(root, "", "", []);
   return out;
 }
 const SCALE: Record<string, number> = { MB: 1 / 1024, "B/s": 1 / 1024 ** 2, "KB/s": 1 / 1024, "GB/s": 1024 };
@@ -49,7 +57,7 @@ export function understand(all: Sensor[]): Reading {
   const by = Map.groupBy(all, (s) => s.hw), ids = [...by.keys()];
   const first = (...prefixes: string[]) => { for (const p of prefixes) { const id = ids.find((k) => k.startsWith(p)); if (id) return id; } return ""; };
   /* the discrete card first: a Ryzen also reports its small built-in GPU */
-  const gpu = first("/gpu-nvidia", "/gpu-amd", "/gpu-intel", "/gpu"), cpu = first("/amdcpu", "/intelcpu", "/cpu");
+  const cpu = first("/amdcpu", "/intelcpu", "/cpu");
   const get = (id: string, type: string, ...names: string[]): number | null => {
     for (const n of names) {
       const s = by.get(id)?.find((x) => type.includes(x.type) && x.name === n);
@@ -58,7 +66,8 @@ export function understand(all: Sensor[]): Reading {
     }
     return null;
   };
-  const DATA = "Data SmallData", DISK = /^\/(nvme|ssd|hdd)/, disks = all.filter((s) => DISK.test(s.hw)), card = by.get(gpu) ?? [];
+  /* of several the one with the most memory of its own: a processor also reports its small built-in graphics, often before the card */
+  const DATA = "Data SmallData", gpu = top(["/gpu-nvidia", "/gpu-amd", "/gpu-intel", "/gpu"].flatMap((p) => ids.filter((k) => k.startsWith(p))), (id) => get(id, DATA, "GPU Memory Total") ?? 0) ?? "", DISK = /^\/(nvme|ssd|hdd)/, disks = all.filter((s) => DISK.test(s.hw)), card = by.get(gpu) ?? [];
   const rate = (name: string) => { const v = disks.filter((s) => s.type === "Throughput" && s.name === name); return v.length ? v.reduce((a, s) => a + s.value, 0) : null; };
   const rpm = card.filter((s) => s.type === "Fan").map((s) => s.value), fan = card.find((s) => s.type === "Control");
   /* one adapter, the busiest: virtual adapters repeat the traffic of the real one */
@@ -134,7 +143,7 @@ const middle = (v: number[]): number | null => (v.length ? v.sort((a, b) => a - 
 export function hardwareDuring(from: number, to: number): Sensors | null {
   if (to - from < ENERGY_MIN_S * 1000) return null;
   const avg = (id: string) => { const v = valuesIn(id, from, to); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-  const most = (id: string) => { const v = valuesIn(id, from, to); return v.length ? Math.max(...v) : null; };
+  const most = (id: string) => { const v = valuesIn(id, from, to); return v.length ? maxOf(v, (q) => q) : null; };
   if (Math.max(valuesIn("hw_gpu_power", from, to).length, valuesIn("hw_gpu_load", from, to).length) < 2) return null;
   const round = (v: number | null, d: number) => (v === null ? null : +v.toFixed(d)), power = avg("hw_gpu_power");
   return { load: round(avg("hw_gpu_load"), 0), power: round(power, 0), temp: round(most("hw_gpu_temp"), 0), vram: round(most("hw_vram"), 1), shared: round(avg("hw_gpu_shared"), 2),

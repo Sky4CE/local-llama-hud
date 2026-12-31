@@ -1,7 +1,7 @@
 /* The log of the server, line by line, and what is known about the server itself. */
 import { age, clock, short, when, whole } from "../shared/format.ts";
 import type { LogLine } from "../shared/protocol.ts";
-import { h, recall, remember, setAttr, setText, show } from "./dom.ts";
+import { h, keyed, recall, remember, setAttr, setStyle, setText, show } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { dialog } from "./pop.ts";
 import { on, order, setHover, setRange, setView, state } from "./state.ts";
@@ -21,15 +21,22 @@ function draw(): void {
   if (key === made) return;
   made = key;
   inner.style.height = shown.length * ROW + "px";
-  inner.replaceChildren(...shown.slice(a, b).map((l, i) => h("div", { class: `log-line ${l.level}${l.mark ? " mark" : ""}`, style: `top:${(a + i) * ROW}px`, onpointerenter: () => setHover(l.t), onpointerleave: () => setHover(null) },
-    h("button", { class: "link log-time", disabled: l.t === null, title: l.t === null ? "Time since the server start" : "Show this time above", onclick: () => { if (l.t !== null) setRange(l.t - 30_000, l.t + 30_000); } }, l.t !== null ? clock(l.t) : l.at !== null ? "+" + age(l.at) : ""), h("span", null, l.mark ? "The server was started again" : l.text, l.times > 1 ? h("em", null, " ×" + l.times) : ""))));
+  keyed(inner, shown.slice(a, b), (l) => String(l.id), (l) => l.times + "/" + l.t, (l) => h("div", { class: `log-line ${l.level}${l.mark ? " mark" : ""}`, onpointerenter: () => setHover(l.t), onpointerleave: () => setHover(null) },
+    h("button", { class: "link log-time", disabled: l.t === null, title: l.t === null ? "Time since the server start" : "Show this time above", onclick: () => { if (l.t !== null) setRange(l.t - 30_000, l.t + 30_000); } }, l.t !== null ? clock(l.t) : l.at !== null ? "+" + age(l.at) : ""), h("span", null, l.mark ? "The server was started again" : l.text, l.times > 1 ? h("em", null, " ×" + l.times) : "")));
+  for (let i = 0; i < inner.children.length; i++) setStyle(inner.children[i] as HTMLElement, "top", (a + i) * ROW + "px");
 }
 const later = () => { if (!raf) raf = requestAnimationFrame(draw); };
-function sift(): void { shown = lines.filter(fits); made = ""; inner.style.height = shown.length * ROW + "px"; if (stick) list.scrollTop = 1e9; later(); }
+function sift(): void {
+  /* who has scrolled up keeps the line he reads, also when older ones are dropped above it */
+  const top = Math.floor(list.scrollTop / ROW), s = getSelection(), marked = !!s && !s.isCollapsed && list.contains(s.anchorNode), first = stick && !marked ? undefined : shown[top];
+  shown = lines.filter(fits); made = ""; inner.style.height = shown.length * ROW + "px";
+  if (stick && !marked) list.scrollTop = 1e9; else if (first) { const i = shown.indexOf(first); if (i >= 0 && i !== top) list.scrollTop += (i - top) * ROW; }
+  later();
+}
 function take(m: { reset: boolean; lines: LogLine[]; dropped: number[]; last: LogLine | null }): void {
   show(box, true);
   setText(last, m.last ? (m.last.t !== null ? clock(m.last.t) + "  " : "") + m.last.text + (m.last.times > 1 ? " ×" + m.last.times : "") : "no warnings since the start");
-  last.dataset.level = m.last?.level ?? "";
+  last.dataset["level"] = m.last?.level ?? "";
   if (!box.open) return;
   if (m.reset) lines = m.lines; else if (m.lines.length || m.dropped.length) { const gone = new Set(m.dropped); if (gone.size) lines = lines.filter((l) => !gone.has(l.id)); lines.push(...m.lines); } else return;
   if (lines.length > MOST) lines.splice(0, lines.length - MOST);

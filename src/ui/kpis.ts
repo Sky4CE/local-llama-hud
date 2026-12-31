@@ -1,7 +1,7 @@
 /* Eight tiles about the period: what the context, the tokens, model and tools, the guesses, the cache and the energy came to.
  * Beside each figure a small chart, mostly with a stem for every request: the same moments as on all other charts. */
-import { DAY, sumOf } from "../shared/base.ts";
-import { day, digits, duration, energy, exact, fmtRate, percent, share, short, whole } from "../shared/format.ts";
+import { sumOf } from "../shared/base.ts";
+import { day, daysAgo, digits, duration, energy, exact, fmtRate, percent, share, short, whole } from "../shared/format.ts";
 import type { Frame, SpanFacts } from "../shared/protocol.ts";
 import { tipDot } from "./advice.ts";
 import { h, setStyle, setText, setTitle } from "./dom.ts";
@@ -54,9 +54,9 @@ const t = {
   context: tile("Context", "What lies in the context now, which all slots share: the current conversation and, while they are at work, its agents. And for how many more requests the current one has room if it grows as before. The stems: how large the conversation was after every request", "context", { id: "context", color: "#c9d1d9", unit: "tokens", many: "max" }, true, "context"),
   tokens: tile("Tokens", "Everything that went through the model. An agent sends the whole conversation with every request, so most of it comes from the cache. The stems: tokens of every request", "tokens", { id: "tokens", color: GEN, unit: "tokens" }),
   split: tile("Model / tools", "Share of the time in which the model was at work, in however many slots. The rest are pauses in which only the client worked: tools, files, the network. Pauses over two minutes do not count. The columns show when it was which: writing, reading (while no slot writes), tools", "split", { id: "split", color: GEN, says: (p, at, s) => {
-    if (s) return s.one ? (s.tiles.time ? "took " + duration(s.tiles.time) : "") : s.tiles.split !== undefined ? share(s.tiles.split) + " model" : "";
+    if (s) return s.one ? (s.tiles["time"] ? "took " + duration(s.tiles["time"]) : "") : s.tiles["split"] !== undefined ? share(s.tiles["split"]) + " model" : "";
     const q = at === null ? null : p.partsNear(at);
-    return q ? percent(q[0] + q[1] + q[2], q[0] + q[1] + q[2] + q[3]) + " model" : "";
+    return q ? percent(q[0]! + q[1]! + q[2]!, q[0]! + q[1]! + q[2]! + q[3]!) + " model" : "";
   } }),
   draft: tile("Guessed tokens", "Every step of the model gives one token plus the guessed ones that fit, so tok/s = steps per second × tokens per step. Steps show the speed of the machine, tokens per step depend on the text. The columns: how often the 1st, 2nd, 3rd… guess was kept", "draft", null, false, "draft"),
   cache: tile("Cache", "Share of the prompts that did not have to be read again. The stems: the share of every request", "cache", { id: "cache", color: "#4f9a9e", unit: "%", domain: [0, 100] }, true, "cache"),
@@ -73,22 +73,26 @@ t.split.sub.append(model, h("span"), tools);
 
 const WHY: Record<string, string> = { full: "context full", changed: "text changed", gone: "pushed out", answer: "answer changed", point: "no saved point" };
 const WARM = [0.75, 0.85, 0.92, 0.98];
+/** One that runs all the time has figures only when it has ended. */
+const noneIn = (f: Frame): string => (f.busy >= 1 ? "none ended in this period" : "no requests in this period");
+let shownHeld = 0;
+function showContext(f: Frame): void {
+  const none = noneIn(f);
+  /* a small request may have taken the place of the conversation for a moment. Over a long period the picture is old, but what is in it now comes with every look */
+  const c = f.kpis.context, now = c.now.filter((p) => p.size > 0), sum = shownHeld = f.live && state.live ? state.live.held : Math.max(sumOf(now, (p) => p.size), c.used), room = c.nCtx ? sum / c.nCtx : 0, n = heatOf(room, WARM), many = now.filter((p) => p.size > 2000).length;
+  setText(t.context.value, sum ? short(sum) : "—");
+  setText(t.context.unit, c.nCtx ? "of " + short(c.nCtx) : "");
+  corner(t.context, sum && c.nCtx ? share(room * 100) + (c.peak > sum * 1.03 ? ", peak " + share(c.peak / c.nCtx * 100) : "") : "");
+  setStyle(t.context.value, "color", n ? HEAT[n - 1]! : "");
+  stack(t.context.bar, now.length ? now.map((p) => ({ v: p.size, color: p.who.name ? personColor(p.who.no) : TOOLS, name: `${p.who.name || "other"}: ${whole(p.size)} tokens` })) : [{ v: c.used, color: personColor(0), name: whole(c.used) + " tokens" }], Math.max(c.nCtx, sum, 1));
+  const left = c.left === null ? "" : c.left < 1 ? "no room for another request" : `~${whole(c.left)} request${Math.round(c.left) === 1 ? "" : "s"} left`;
+  setText(t.context.sub, [many > 1 ? many + " chats" : "", left].filter(Boolean).join(", ") || (sum ? "" : none));
+  setTitle(t.context.sub, many > 1 && left ? `The largest one has room for ${left.replace(" left", "")} more if it grows as before` : "");
+}
 function fill(f: Frame): void {
-  /* one that runs all the time has figures only when it has ended */
-  const k = f.kpis, none = f.busy >= 1 ? "none ended in this period" : "no requests in this period";
+  const k = f.kpis, none = noneIn(f);
   for (const m of f.minis ?? []) minis.get(m.id)?.set(m.curve.t.length ? { curve: m.curve, from: f.from, to: f.to, facts: null, kind: m.kind, step: m.step, ...(m.parts ? { parts: m.parts, end: m.end } : {}) } : null);
-  {
-    /* a small request may have taken the place of the conversation for a moment */
-    const c = k.context, now = c.now.filter((p) => p.size > 0), sum = Math.max(sumOf(now, (p) => p.size), c.used), room = c.nCtx ? sum / c.nCtx : 0, n = heatOf(room, WARM), many = now.filter((p) => p.size > 2000).length;
-    setText(t.context.value, sum ? short(sum) : "—");
-    setText(t.context.unit, c.nCtx ? "of " + short(c.nCtx) : "");
-    corner(t.context, sum && c.nCtx ? share(room * 100) + (c.peak > sum * 1.03 ? ", peak " + share(c.peak / c.nCtx * 100) : "") : "");
-    setStyle(t.context.value, "color", n ? HEAT[n - 1] : "");
-    stack(t.context.bar, now.length ? now.map((p) => ({ v: p.size, color: p.who.name ? personColor(p.who.no) : TOOLS, name: `${p.who.name || "other"}: ${whole(p.size)} tokens` })) : [{ v: c.used, color: personColor(0), name: whole(c.used) + " tokens" }], Math.max(c.nCtx, sum, 1));
-    const left = c.left === null ? "" : c.left < 1 ? "no room for another request" : `~${whole(c.left)} request${Math.round(c.left) === 1 ? "" : "s"} left`;
-    setText(t.context.sub, [many > 1 ? many + " chats" : "", left].filter(Boolean).join(", ") || (sum ? "" : none));
-    setTitle(t.context.sub, many > 1 && left ? `The largest one has room for ${left.replace(" left", "")} more if it grows as before` : "");
-  }
+  showContext(f);
   {
     const n = k.tokens, all = n.gen + n.read + n.cached, cost = cloudCost(n);
     setText(t.tokens.value, short(all));
@@ -101,11 +105,11 @@ function fill(f: Frame): void {
     const m = k.time, work = m.gen + m.read + m.hold, all = work + m.tools;
     setText(t.split.value, all ? share(work / all * 100) : "—");
     setText(t.split.unit, all ? "model" : "");
-    stack(t.split.bar, [m.gen, m.read, m.hold, m.tools].map((v, i) => ({ v, color: USES[i].color, name: USES[i].name + " " + duration(v) })), all);
+    stack(t.split.bar, [m.gen, m.read, m.hold, m.tools].map((v, i) => ({ v, color: USES[i]!.color, name: USES[i]!.name + " " + duration(v) })), all);
     setText(model, all ? "model " + duration(work) : "");
-    setText(t.split.sub.children[1], all ? ", " : none);
+    setText(t.split.sub.children[1]!, all ? ", " : none);
     setText(tools, all ? "tools " + (m.tools ? duration(m.tools) : "0") : "");
-    setTitle(t.split.sub, all ? [m.gen, m.read, m.hold, m.tools].flatMap((v, i) => (v > 0 ? [USES[i].name + " " + duration(v)] : [])).join("\n") : "");
+    setTitle(t.split.sub, all ? [m.gen, m.read, m.hold, m.tools].flatMap((v, i) => (v > 0 ? [USES[i]!.name + " " + duration(v)] : [])).join("\n") : "");
   }
   {
     const d = k.draft, off = d.pace === null ? 0 : Math.round((d.pace - 1) * 100), known = !!d.steps && !!d.perStep;
@@ -138,7 +142,7 @@ function fill(f: Frame): void {
     setText(t.all.sub.lastElementChild!, cost ? "" : `today ${short(n.today)}`);
     corner(t.all, "since " + since);
     setTitle(t.all.sub, `Today ${whole(n.today)}\nWritten ${whole(n.allGen)}, read ${whole(n.allRead)}, from the cache ${whole(n.allCached)}`);
-    columns(t.all.chart, n.days.map((v, i) => ({ v, title: `${i === last ? "Today" : day(Date.now() - (last - i) * DAY)}: ${short(v)} tokens` })), Math.max(1, ...n.days));
+    columns(t.all.chart, n.days.map((v, i) => ({ v, title: `${i === last ? "Today" : day(daysAgo(last - i))}: ${short(v)} tokens` })), Math.max(1, ...n.days));
   }
   if (hasMonitor) {
     const e = k.energy, cost = e.per1k !== null ? powerCost(e.per1k * 1000) : null;
@@ -163,6 +167,7 @@ export function buildKpis(): HTMLElement {
   box.prepend(t.context.box, t.tokens.box, t.split.box, t.draft.box, t.cache.box, t.lost.box, t.all.box, ...(hasMonitor ? [t.energy.box] : []));
   on.frame.on(fill);
   on.live.on(count);
+  on.live.on((l) => { const f = state.frame; if (f?.live && l.held !== shownHeld) showContext(f); });
   prices.changed.on(() => { if (state.frame) fill(state.frame); });
   return box;
 }

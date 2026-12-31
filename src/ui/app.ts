@@ -16,7 +16,7 @@ import { buildRail } from "./rail.ts";
 import { ownScrollbars } from "./scroll.ts";
 import { buildSlots } from "./slots.ts";
 import { buildStage } from "./stage.ts";
-import { badMonitor, badServer, connect, hover, nearer, on, params, state, turned, view } from "./state.ts";
+import { badMonitor, badServer, connect, hover, nearer, on, params, state, strangeLog, turned, view } from "./state.ts";
 import { watchTab } from "./tab.ts";
 import { buildRequests, buildTasks } from "./work.ts";
 
@@ -35,7 +35,7 @@ function askKey(): void {
 }
 function troubles(): void {
   const l = state.live;
-  banner("key", l?.wrongKey ? "llama-server asks for an API key." : "", h("button", { onclick: askKey }, "Enter the key"));
+  banner("key", l?.wrongKey ? (params.key ? "llama-server does not accept the API key in the address of this page." : "llama-server asks for an API key.") : "", h("button", { onclick: askKey }, "Enter the key"));
   banner("health", l?.health.more ?? "", undefined, l?.health.level !== "bad");
   banner("metrics", l?.noMetrics ? "llama-server gives no figures. Start it with --metrics." : "");
 }
@@ -52,4 +52,7 @@ on.live.on(troubles);
 on.failed.on((text) => banner("failed", text));
 if (badServer) banner("server", "The address after ?server= cannot be read. It should look like http://192.168.1.10:8080");
 if (badMonitor) banner("monitor", "The address after &monitor= cannot be read. It should look like http://192.168.1.10:8085");
-if (params.server) connect($("#engine").textContent!); else { show(main, false); banner("none", "Add the address of llama-server to the address of this page: ?server=http://192.168.1.10:8080"); }
+if (strangeLog) banner("log", "The log after &log= is not read: it has to be on llama-server itself, for example &log=/logs/server.log");
+/* another key behind the #: the browser does not load the page again for that */
+window.addEventListener("hashchange", () => location.reload());
+if (params.server) void connect($("#engine").textContent); else { show(main, false); banner("none", "Add the address of llama-server to the address of this page: ?server=http://192.168.1.10:8080"); }

@@ -7,7 +7,7 @@ import { hasMonitor } from "./state.ts";
 interface Cloud { in: number; out: number; cache: number | null; cur: string }
 const read = <T>(key: string, good: (v: T) => boolean): T | null => { try { const v = JSON.parse(recall(key) ?? "null") as T | null; return v && good(v) ? v : null; } catch { return null; } };
 export const prices = {
-  power: read<{ v: number; cur: string }>("local-llama-hud-price", (p) => p.v > 0), cloud: read<Cloud>("local-llama-hud-cloud", (c) => c.in > 0 || c.out > 0), changed: new Signal(),
+  power: read<{ v: number; cur: string }>("local-llama-hud-price", (p) => p.v > 0), cloud: read<Cloud>("local-llama-hud-cloud", (c) => c.in > 0 || c.out > 0), changed: new Signal(), /** How often they were changed. */ version: 0,
 };
 export const powerCost = (wh: number): string | null => (prices.power ? money(wh / 1000 * prices.power.v, prices.power.cur) : null);
 export const cloudCost = (x: { gen: number; read: number; cached: number }): string | null => {
@@ -28,6 +28,7 @@ export function askPrices(): void {
     prices.cloud = a || b ? { in: a ?? 0, out: b ?? 0, cache: num(cache.input), cur: cur2.input.value.trim() } : null;
     remember("local-llama-hud-price", prices.power && JSON.stringify(prices.power));
     remember("local-llama-hud-cloud", prices.cloud && JSON.stringify(prices.cloud));
+    prices.version++;
     prices.changed.tell();
   });
 }

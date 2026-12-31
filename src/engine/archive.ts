@@ -7,7 +7,7 @@ import { SENSORS } from "../shared/sensors.ts";
 import { bump, env, hasMonitor, keep, KEYS, owner } from "./env.ts";
 import { hwTable } from "./hardware.ts";
 import { liveTable } from "./live.ts";
-import { markSides, promptOf, rowKey, rows, rowsDuring, rowsIn, ROWS_DAYS, setRows, SPEAKS, startOf, genSeconds } from "./rows.ts";
+import { addRow, allIsNew, markSides, promptOf, rowKey, rows, rowsDuring, rowsIn, ROWS_DAYS, setRows, SPEAKS, startOf, genSeconds } from "./rows.ts";
 import { longRecord, speedRecord } from "./speed.ts";
 import { loadStats, taskById } from "./stats.ts";
 import { isSummary } from "./talks.ts";
@@ -64,8 +64,10 @@ function database(name: string, stores: string[]): Promise<IDBDatabase | null> {
     try {
       const r = indexedDB.open(name, 1);
       r.onupgradeneeded = () => { for (const s of stores) r.result.createObjectStore(s); };
-      r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); ok(r.result); };
-      r.onerror = r.onblocked = () => ok(null);
+      /* closed by the browser, as when its data are cleared, or not opened at all: whoever needs it next tries again */
+      const again = () => { opened.delete(name); };
+      r.onsuccess = () => { r.result.onclose = again; r.result.onversionchange = () => { r.result.close(); again(); }; ok(r.result); };
+      r.onerror = r.onblocked = () => { again(); ok(null); };
     } catch { ok(null); }                                                        /* blocked: long periods last as long as the page */
   }));
   return p;
@@ -99,7 +101,7 @@ export async function loadArchive(near: () => void): Promise<void> {
     setRows([...late, ...unknown(late)]);
     archive.near = true;
     near();
-    if (env.writer) await compact(db, now);
+    if (env.writer) await compact(db, now).catch(() => {});                      /* no room on the disk: they stay as they are until the next time */
     const whole = new Table(records.width, 4096);
     archive.first = Infinity;
     /* in parts, so the readings of now are not held up */
@@ -125,10 +127,16 @@ export async function adoptRows(): Promise<void> {
     any = true;
   }
   const open = rows.filter((x, i) => i > rows.length - 400 && x.conv === null), db = open.length && !env.writer ? await history() : null;
-  if (!db) { if (any) { bump("rows"); bump("tasks"); } return; }
+  const tell = () => { if (any) { allIsNew(); bump("rows"); bump("tasks"); } };
+  if (!db) { tell(); return; }
   const stored = new Map((await all<Row>(db, "requests", between(open[0]!.t - 10_000, Infinity)).catch(() => [])).map((x) => [rowKey(x), x]));
   for (const x of open) { const y = stored.get(rowKey(x)); if (y?.conv) { Object.assign(x, y, { t: x.t }); any = true; } }
-  if (any) { bump("rows"); bump("tasks"); }
+  tell();
+}
+/** Requests that another tab has stored while this one did not look. Without a log both have seen the others, each at a moment of its own: `seen` = when this one has looked last. */
+export async function foundRows(seen: number): Promise<void> {
+  const db = await history(), list = db && archive.ready ? await all<Row>(db, "requests", between((rows.at(-1)?.t ?? 0) - HOUR, Infinity)).catch(() => []) : [], have = new Set(rows.map(rowKey));
+  for (const x of list) if ((x.log || x.t > seen) && !have.has(rowKey(x))) addRow(x);
 }
 /** Those in memory that are not in a list. */
 const unknown = (list: Row[]): Row[] => { const have = new Set(list.map(rowKey)); return rows.filter((x) => !have.has(rowKey(x))); };
@@ -155,7 +163,8 @@ export function merge(list: Bucket[], t: number, w: number): Bucket {
     else if (kindOf(id) === "rate") { const n = sumOf(v, (a) => a[3] ?? 0); s[id] = [brief(n ? sumOf(v, (a) => a[0]! * (a[3] ?? 0)) / n : mean), hi, lo, n]; }
     else s[id] = hi === lo ? [hi] : [brief(mean), hi, lo, +(sumOf(own, (b) => (b.s[id]!.length > 1 ? b.s[id]![3]! : b.s[id]![0]! > 0 ? 1 : 0) * b.w) / length).toFixed(3)];
   }
-  return { t, w, s };
+  /* it may have been watched for a part of the time only */
+  return length < w ? { t: list[0]!.t, w: length, s } : { t, w, s };
 }
 
 /* ── a finished minute becomes a record ── */
@@ -176,7 +185,7 @@ function fromRows(m: number, now: number): Bucket["s"] | null {
   put_("draft_accept", main.filter((x) => x.draft !== null).map((x) => Math.max(0.01, x.draft!)), none);
   put_("cache_share", main.filter((x) => promptOf(x) > 0).map((x) => Math.max(0.01, (x.cached || 0) / promptOf(x) * 100)), none);
   const spans: Span[] = [...during.map((x) => [Math.max(m, startOf(x)), Math.min(end, x.t)] as const), ...work.map((g) => [Math.max(m, g.from), end] as const)], { union, sum, most } = together(spans);
-  s.processing = !union ? [0] : [brief(sum / MINUTE), most, union >= MINUTE - 1 ? 1 : 0, +(union / MINUTE).toFixed(3)];
+  s["processing"] = !union ? [0] : [brief(sum / MINUTE), most, union >= MINUTE - 1 ? 1 : 0, +(union / MINUTE).toFixed(3)];
   const totals = { predicted_total: sumOf(done, (x) => x.gen), predicted_seconds_total: sumOf(done, genSeconds), prompt_total: sumOf(done, (x) => x.read), prompt_seconds_total: sumOf(done, (x) => x.readSec), cached_total: sumOf(done, (x) => x.cached || 0),
     prompt_all_total: sumOf(done, promptOf), draft_accepted_total: sumOf(done, (x) => x.acc ?? 0), draft_tokens_total: sumOf(done, (x) => (x.acc && x.draft ? x.acc / x.draft * 100 : 0)) };
   for (const [id, up] of Object.entries(totals)) if (up > 0) s[id] = [+up.toFixed(3), +up.toFixed(3)];
@@ -198,27 +207,34 @@ export function roll(now: number): void {
   const first = Math.min(hwTable.first, liveTable.first, rows[0]?.t ?? Infinity);
   let m = Math.max(archive.lastT ? archive.lastT + MINUTE : 0, Number.isFinite(first) ? Math.floor(first / MINUTE) * MINUTE : now);
   m = Math.ceil(m / MINUTE) * MINUTE;
-  const made: Bucket[] = [];
+  const made: Bucket[] = [], blank: number[] = [];
   for (; m + MINUTE <= now - 3000; m += MINUTE) {
-    const s = { ...fromSensors(m), ...fromRows(m, now) };
-    if (Object.keys(s).length) { const b = { t: m, w: MINUTE, s }; addRecord(b); made.push(b); }
+    const own = fromSensors(m), s = { ...own, ...fromRows(m, now) };
+    if (hasMonitor() && !Object.keys(own).length) blank.push(m);
+    else if (Object.keys(s).length) { const b = { t: m, w: MINUTE, s }; addRecord(b); made.push(b); }
     archive.lastT = m;
   }
   if (made.length) { bump("archive"); writeBuckets(made); }
+  /* while this tab was paused another one may have looked at the sensors: what that has stored of these minutes stays */
+  if (blank.length) void remake(blank, now);
 }
 /** Requests that came to be known late, after the computer had slept: their minutes are made anew. */
 export async function touch(late: Row[], now: number): Promise<void> {
   const minutes = new Set<number>();
   for (const x of late) if (x.t < archive.lastT + MINUTE) for (let m = Math.floor(startOf(x) / MINUTE) * MINUTE; m <= Math.min(x.t, archive.lastT); m += MINUTE) minutes.add(m);
-  if (!minutes.size) return;
-  const db = await history(), made: Bucket[] = [], list = [...minutes].sort((a, b) => a - b);
-  for (const m of list) {
-    const old = db ? (await all<Bucket>(db, "buckets", between(m, m)).catch(() => []))[0] : undefined, s = { ...old?.s, ...fromRows(m, now) }, b = { t: m, w: MINUTE, s }, i = records.at(m), v = valuesFor(b);
+  if (minutes.size) await remake([...minutes].sort((a, b) => a - b), now);
+}
+/** Of what is stored of these minutes only what the requests tell is new. */
+async function remake(minutes: number[], now: number): Promise<void> {
+  const db = await history(), made: Bucket[] = [], stored = new Map((db ? await all<Bucket>(db, "buckets", between(minutes[0]!, minutes.at(-1)!)).catch(() => []) : []).map((b) => [b.t, b.s]));
+  for (const m of minutes) {
+    const s = { ...stored.get(m), ...fromRows(m, now) }, b = { t: m, w: MINUTE, s }, i = records.at(m), v = valuesFor(b);
     if (!Object.keys(s).length) continue;
     made.push(b);
-    if (i < records.end && records.t[i]! < m + MINUTE) for (let c = 0; c < records.width; c++) records.cols[c]![i] = v[c]!;
+    if (i < records.end && records.t[i]! < m + MINUTE) for (let c = 0; c < records.width; c++) { if (!Number.isNaN(v[c]!)) records.cols[c]![i] = v[c]!; }
     else insert(m + MINUTE / 2, v);
   }
+  if (!made.length) return;
   bump("archive");
   writeBuckets(made);
 }
@@ -272,18 +288,19 @@ export async function saveRecent(now: number, closing = false): Promise<void> {
 /** How many requests are counted in it. The number only ever grows, so it tells which of two is newer. */
 const countedIn = (text: string | undefined): number => { try { return (JSON.parse(text ?? "null") as { all?: { n?: number } } | null)?.all?.n ?? -1; } catch { return -1; } };
 /** The page could not write down the last ones when it was closed, or the browser has lost them. */
-async function restoreTotals(db: IDBDatabase): Promise<void> {
-  const [text] = await all<string>(db, "recent", COPY());
+export function restoreTotals(text: string | undefined): void {
   if (!env.writer || !text || countedIn(text) <= countedIn(env.store.get(KEYS.stats()))) return;
   keep(KEYS.stats(), text);
   loadStats();
 }
+/** The totals as the tab that counted has put them into the database last. */
+export async function copyOfTotals(): Promise<string | undefined> { const db = await recent(); return db ? all<string>(db, "recent", COPY()).then((list) => list[0], () => undefined) : undefined; }
 /** Before the first reading of this page. */
 export async function loadRecent(now: number): Promise<void> {
   const db = await recent();
   if (!db) return;
   try {
-    await restoreTotals(db);
+    restoreTotals(await copyOfTotals());
     for (const c of await all<Chunk>(db, "recent", between(Math.floor(now / MINUTE) - 360, Infinity))) for (const [table, part] of [[hwTable, c.hw], [liveTable, c.live]] as const) {
       if (!part || part.cols.length !== table.width || (table === hwTable && !hasMonitor())) continue;
       for (let i = 0; i < part.t.length; i++) if (part.t[i]! > table.last && part.t[i]! < now) table.push(part.t[i]!, part.cols.map((q) => q[i]!));

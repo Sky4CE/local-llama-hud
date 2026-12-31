@@ -10,7 +10,7 @@ import { hasMonitor, hover, on, params, setView, state, view } from "./state.ts"
 import { heatColor, PARTS } from "./theme.ts";
 
 interface Row { def: SensorDef; index: number; box: HTMLElement; value: HTMLElement; unit: HTMLElement; more: HTMLElement; range: HTMLElement; plot: Plot; tile: boolean }
-const SHORT: Record<string, string> = { hw_pcie: "PCIe", hw_gpu_mtemp: "GPU memory temp.", hw_gpu_shared: "GPU shared mem." };
+const SHORT: Record<string, string> = { hw_pcie: "PCIe", hw_gpu_mtemp: "GPU memory temp.", hw_gpu_shared: "GPU shared mem.", hw_commit: "Virtual mem." };
 let boards: Board[] = [];
 /** Of these the engine tells the highest value of a stretch, not the average: that is what counts of heat and memory. */
 const PEAK = new Set(SENSORS.filter((s) => s.heat).map((s) => s.id));
@@ -51,8 +51,10 @@ function fill(row: Row): void {
   const text_ = r && old === undefined ? beside(def, r) : "";
   if (row.tile || BESIDE.has(def.key)) { const [a = "", b = ""] = text_.split("|"); setText(more.firstElementChild!, a); setText(more.lastElementChild!, b); } else if (text_) setTitle(more.parentElement!, [def.hint, `${def.title}: ${text_}`].filter(Boolean).join("\n"));
 }
+/** What the limits and the scales go by: the past keeps its colours when the sensors have gone. */
+let last: Reading | null = null;
 function draw(): void {
-  const f = state.frame, r = state.hardware?.reading;
+  const f = state.frame, r = last = state.hardware?.reading ?? last;
   if (!f?.sensors) return;
   for (const row of rows) {
     const s = f.sensors[row.index];
@@ -61,7 +63,7 @@ function draw(): void {
     row.plot.set(s ? { curve: s.curve, from: f.from, to: f.to, facts: s.facts } : null);
     /* a sensor that this computer does not have takes no room */
     const known = !!s?.facts || (!!r && r[row.def.key] !== null) || row.tile;
-    if (row.box.hidden === known) { row.box.hidden = !known; boards[1].moved(); }
+    if (row.box.hidden === known) { row.box.hidden = !known; boards[1]!.moved(); }
     const spare = row.def.key === "vram" && r?.vramTotal && s?.facts ? Math.max(0, r.vramTotal - s.facts.hi) : null;
     if (spare !== null) {
       if (!row.range.firstElementChild) row.range.replaceChildren(h("span", { class: "most" }), h("span"));
@@ -72,18 +74,21 @@ function draw(): void {
 }
 const offline = h("div", { class: "card notice", hidden: true }), all = h("details", { class: "card all-sensors" }, h("summary", null, "All sensors"), h("div", { class: "all-list" }));
 all.addEventListener("toggle", () => setView({ sensors: all.open }));
-let allText = "";
+let allSign = "", texts: HTMLElement[] = [];
 function lists(): void {
   const list = state.hardware?.all;
   if (!all.open || !list) return;
-  const key = JSON.stringify(list);
-  if (key === allText) return;
-  allText = key;
-  const silent = list.filter((s) => s.silent), by = new Map<string, typeof list>();
-  for (const s of list) if (!s.silent) { const l = by.get(s.device); if (l) l.push(s); else by.set(s.device, [s]); }
-  setText(all.firstElementChild!, `All sensors (${list.length - silent.length})`);
-  all.lastElementChild!.replaceChildren(...[...by].map(([device, own]) => h("section", null, h("h4", null, device), own.map((s) => h("div", { class: "s" }, h("span", null, s.name, h("em", null, " " + s.type)), h("b", null, s.text))))),
-    ...(silent.length ? [h("p", { class: "note", title: "LibreHardwareMonitor cannot read them. Most often it has to be started as administrator for that." }, `${silent.length} sensors of the processor give no data`)] : []));
+  const own = list.filter((s) => !s.silent), sign = list.map((s) => [s.device, s.name, s.type, s.silent].join()).join("|");
+  /* there are hundreds of them, and every second most have another value: their rows stay what they are */
+  if (sign !== allSign) {
+    allSign = sign;
+    texts = own.map(() => h("b"));
+    const by = Map.groupBy(own.map((s, i) => ({ s, i })), (q) => q.s.device), silent = list.length - own.length;
+    setText(all.firstElementChild!, `All sensors (${own.length})`);
+    all.lastElementChild!.replaceChildren(...[...by].map(([device, part]) => h("section", null, h("h4", null, device), part.map(({ s, i }) => h("div", { class: "s" }, h("span", null, s.name, h("em", null, " " + s.type)), texts[i])))),
+      ...(silent ? [h("p", { class: "note", title: "LibreHardwareMonitor cannot read them. Most often it has to be started as administrator for that." }, `${silent} sensors of the processor give no data`)] : []));
+  }
+  own.forEach((s, i) => setText(texts[i]!, s.text));
 }
 function take(): void {
   const d = state.hardware;
@@ -120,7 +125,7 @@ export function buildRail(main: HTMLElement): HTMLElement | null {
   if (!hasMonitor) return null;
   const tiles = h("div", { class: "sensor-tiles" }), strips = h("div", { class: "card strips" });
   boards = [new Board(tiles), new Board(strips)];
-  SENSORS.forEach((s, i) => { const tile = TILES.includes(s.id); rows.push(make(s, i, tile, boards[tile ? 0 : 1])); });
+  SENSORS.forEach((s, i) => { const tile = TILES.includes(s.id); rows.push(make(s, i, tile, boards[tile ? 0 : 1]!)); });
   tiles.append(...TILES.map((id) => rows.find((r) => r.def.id === id)!.box));
   strips.append(h("div", { class: "strips-head", "aria-hidden": "true" }, "average · highest"), ...rows.filter((r) => !r.tile).map((r) => r.box));
   rail.append(offline, tiles, strips, all);

@@ -3,7 +3,7 @@
  * was at work. The present hour grows with what is running. A colour of the map tells one amount, a bar two: what was
  * generated and, on top of it, what was read. */
 import { DAY, HOUR } from "../shared/base.ts";
-import { day, duration, short, weekday, whole } from "../shared/format.ts";
+import { day, duration, short, stretchAround, weekday, whole } from "../shared/format.ts";
 import { afterDraw, label, Sheet, type Ctx } from "./canvas.ts";
 import { h, recall, remember, setAttr, setStyle, setText } from "./dom.ts";
 import { effects } from "./effects.ts";
@@ -31,9 +31,9 @@ interface Part { gen: number; read: number; cached: number; sec: number; tools: 
 function cellOf(t: number): number {
   const days = state.activity?.days ?? [];
   let d = days.length - 1;
-  if (d < 0 || t < days[0] || t >= days[d] + 25 * HOUR) return -1;
-  while (days[d] > t) d--;
-  return new Date(t).getDate() === new Date(days[d]).getDate() ? d * 24 + new Date(t).getHours() : -1;
+  if (d < 0 || t < days[0]! || t >= days[d]! + 25 * HOUR) return -1;
+  while (days[d]! > t) d--;
+  return new Date(t).getDate() === new Date(days[d]!).getDate() ? d * 24 + new Date(t).getHours() : -1;
 }
 /** Where the present hour and the one before it are in the table: asked for every hour of every picture, worked out once. */
 let present = { from: 0, days: [] as number[], k: -1, before: -1 };
@@ -42,8 +42,8 @@ function hourAt(k: number): Part {
   const a = state.activity!, l = state.live?.hour;
   if (l && (present.from !== l.from || present.days !== a.days)) present = { from: l.from, days: a.days, k: cellOf(l.from), before: cellOf(l.before.from) };
   if (l && k === present.k) return l;
-  const { sec, tools } = l && k === present.before ? l.before : { sec: a.sec[k], tools: a.tools[k] };
-  return { gen: a.gen[k], read: a.read[k], cached: a.cached[k], sec, tools, n: a.n[k] };
+  const { sec, tools } = l && k === present.before ? l.before : { sec: a.sec[k]!, tools: a.tools[k]! };
+  return { gen: a.gen[k]!, read: a.read[k]!, cached: a.cached[k]!, sec, tools, n: a.n[k]! };
 }
 function sumOf(cells: readonly number[]): Part {
   const s = { gen: 0, read: 0, cached: 0, sec: 0, tools: 0, n: 0 };
@@ -57,23 +57,23 @@ const value = (p: Part): number => { const [low, high] = partsOf(p); return low 
 interface Spot { from: number; to: number; cells: number[] }
 const dayCells = (i: number): number[] => Array.from({ length: 24 }, (_, q) => i * 24 + q);
 /** Twice a year a day has 23 or 25 hours. */
-const wholeDay = (i: number): Spot => { const { days } = state.activity!; return { from: days[i], to: days[i + 1] ?? days[i] + DAY, cells: dayCells(i) }; };
+const wholeDay = (i: number): Spot => { const { days } = state.activity!; return { from: days[i]!, to: stretchAround(days[i]!, DAY)[1], cells: dayCells(i) }; };
 function columns(): Spot[] {
   const { days } = state.activity!;
   if (mode === "month") return days.map((_, i) => wholeDay(i)).slice(skip());
-  const now = new Date().setMinutes(0, 0, 0), many = shownOf("day"), list = Array.from({ length: many }, (_, i) => { const from = now - (many - 1 - i) * HOUR; return { from, to: from + HOUR, cells: [cellOf(from)] }; });
-  /* in the night in which the clocks go back an hour comes twice, and the table has one place for both */
-  return list.map((c, i) => (c.cells[0] === list[i + 1]?.cells[0] ? { ...c, cells: [] } : c));
+  const [now] = stretchAround(Date.now(), HOUR), many = shownOf("day"), list = Array.from({ length: many }, (_, i) => { const from = now - (many - 1 - i) * HOUR; return { from, to: from + HOUR, cells: [cellOf(from)] }; });
+  /* in the night in which the clocks go back an hour comes twice, and the table has one place for both: the second one has it, and stands for both */
+  return list.map((c, i) => (c.cells[0]! < 0 ? c : c.cells[0] === list[i + 1]?.cells[0] ? { ...c, cells: [] } : c.cells[0] === list[i - 1]?.cells[0] ? { ...c, from: list[i - 1]!.from } : c));
 }
 /** Of the days in the table the last `rows()` are shown; the ones before are left out. */
 const rows = (): number => Math.min(shownOf("map"), state.activity!.days.length), skip = (): number => state.activity!.days.length - rows();
-const spotAt = (i: number, j: number): Spot => { const at = new Date(state.activity!.days[i]).setHours(Math.max(0, j)); return j < 0 ? wholeDay(i) : { from: at, to: at + HOUR, cells: [i * 24 + j] }; };
+const spotAt = (i: number, j: number): Spot => { const at = new Date(state.activity!.days[i]!).setHours(Math.max(0, j)); return j < 0 ? wholeDay(i) : { from: at, to: new Date(state.activity!.days[i]!).setHours(j + 1), cells: [i * 24 + j] }; };
 
 /* ── what belongs to the place the pointer is at on another chart ── */
 let lit = new Set<number>(), litSign = "";
 function light(): void {
   const s = hover.span, now = new Set<number>();
-  if (s) for (let i = 0; i < s.spans.length; i += 2) for (let t = s.spans[i], b = s.spans[i + 1]; ; t = Math.min(b, new Date(t).setMinutes(60, 0, 0))) { const k = cellOf(t); if (k >= 0 && (t < b || t === s.spans[i])) now.add(k); if (t >= b) break; }
+  if (s) for (let i = 0; i < s.spans.length; i += 2) for (let t = s.spans[i]!, b = s.spans[i + 1]!; ; t = Math.min(b, new Date(t).setMinutes(60, 0, 0))) { const k = cellOf(t); if (k >= 0 && (t < b || t === s.spans[i])) now.add(k); if (t >= b) break; }
   else if (hover.t !== null) { const k = cellOf(hover.t); if (k >= 0) now.add(k); }
   const sign = [...now].join();
   if (sign === litSign) return;
@@ -94,7 +94,7 @@ const crisp = (v: number): number => Math.round(v * data.dpr) / data.dpr;
 /** What was drawn of the present hour and of the one before it, so that a new picture is made only when it can be seen. */
 let drawn = { v: 0, px: 0, hour: 0 };
 const lately = (): number => (mode === "month" ? value(sumOf(dayCells(state.activity!.days.length - 1))) : value(sumOf([present.k, present.before])));
-const drew = (px: number): void => { hourAt(0); drawn = { v: lately(), px, hour: new Date().setMinutes(0, 0, 0) }; };
+const drew = (px: number): void => { hourAt(0); drawn = { v: lately(), px, hour: stretchAround(Date.now(), HOUR)[0] }; };
 const amount = (v: number): string => (what === "tokens" || !v ? short(v) : duration(v).replace(/ 00s$/, ""));
 
 /* ── columns ── */
@@ -118,14 +118,14 @@ function drawColumns(ctx: Ctx, w: number, height: number): void {
   ctx.textAlign = "center";
   const taken: [number, number][] = [];
   ctx.strokeStyle = PANEL; ctx.lineWidth = 3; ctx.lineJoin = "round";
-  for (const i of v.map((_, i) => i).filter((i) => v[i] > 0).sort((a, b) => v[b] - v[a]).slice(0, 8)) {
-    const text = amount(v[i]), half = ctx.measureText(text).width / 2 + 3, at = Math.min(w - half, Math.max(L + half - 3, x(i + 0.5)));
-    if (v[i] < scale.top * 0.06 || taken.some(([a, b]) => at - half < b && at + half > a) || v.some((q, k) => k !== i && Math.abs(x(k + 0.5) - at) < half + step / 2 - gap && y(q) < y(v[i]) - 2)) continue;
+  for (const i of v.map((_, i) => i).filter((i) => v[i]! > 0).sort((a, b) => v[b]! - v[a]!).slice(0, 8)) {
+    const text = amount(v[i]!), half = ctx.measureText(text).width / 2 + 3, at = Math.min(w - half, Math.max(L + half - 3, x(i + 0.5)));
+    if (v[i]! < scale.top * 0.06 || taken.some(([a, b]) => at - half < b && at + half > a) || v.some((q, k) => k !== i && Math.abs(x(k + 0.5) - at) < half + step / 2 - gap && y(q) < y(v[i]!) - 2)) continue;
     taken.push([at - half, at + half]);
     /* with an edge: a line of the grid may run just there */
-    ctx.strokeText(text, at, y(v[i]) - 8 + 10.5 * 0.35);
+    ctx.strokeText(text, at, y(v[i]!) - 8 + 10.5 * 0.35);
     ctx.fillStyle = i === last ? TEXT : DIM;
-    label(ctx, text, at, y(v[i]) - 8, 10.5);
+    label(ctx, text, at, y(v[i]!) - 8, 10.5);
   }
   /* below them the hour, or the day. The new day and the present come first, the others where there is room beside them */
   const names = list.map((c, i) => {
@@ -149,19 +149,19 @@ function drawColumns(ctx: Ctx, w: number, height: number): void {
 /* ── the map ── */
 const ML = 26, MR = 36, MT = 2, MB = 46;
 /** One hue from dark to light: more is brighter. */
-function ramp(v: number, stops: readonly string[]): string { const p = Math.min(1, Math.max(0, v)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(p)); return mix(stops[i], stops[i + 1], p - i); }
+function ramp(v: number, stops: readonly string[]): string { const p = Math.min(1, Math.max(0, v)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(p)); return mix(stops[i]!, stops[i + 1]!, p - i); }
 function values(): { v: Float64Array; top: number; now: number } {
   const n = state.activity!.days.length * 24, v = new Float64Array(n);
   let top = 0;
-  for (let k = skip() * 24; k < n; k++) { v[k] = value(hourAt(k)); if (v[k] > top) top = v[k]; }
+  for (let k = skip() * 24; k < n; k++) { v[k] = value(hourAt(k)); if (v[k]! > top) top = v[k]!; }
   return { v, top, now: cellOf(Date.now()) };
 }
 function drawMap(ctx: Ctx, w: number, height: number): void {
-  const before = skip(), days = state.activity!.days.slice(before), { v, top } = values(), cw = (w - ML - MR) / days.length, ch = (height - MT - MB) / 24, gap = Math.min(1.5, cw * 0.1, ch * 0.16), byDay = days.map((_, i) => dayCells(before + i).reduce((s, k) => s + v[k], 0)), byHour = Array.from({ length: 24 }, (_, j) => days.reduce((s, _d, i) => s + v[(before + i) * 24 + j], 0));
+  const before = skip(), days = state.activity!.days.slice(before), { v, top } = values(), cw = (w - ML - MR) / days.length, ch = (height - MT - MB) / 24, gap = Math.min(1.5, cw * 0.1, ch * 0.16), byDay = days.map((_, i) => dayCells(before + i).reduce((s, k) => s + v[k]!, 0)), byHour = Array.from({ length: 24 }, (_, j) => days.reduce((s, _d, i) => s + v[(before + i) * 24 + j]!, 0));
   drew(40 / Math.max(1, top));
   const box = (k: number): [number, number, number, number] => [ML + ((k / 24 | 0) - before) * cw + gap, MT + k % 24 * ch + gap, cw - gap * 2, ch - gap * 2];
   /* a few very busy hours would make all others look empty: the root spreads them */
-  for (let k = before * 24; k < v.length; k++) { ctx.fillStyle = v[k] ? ramp(Math.sqrt(v[k] / top), BLUE) : FLOOR; ctx.fillRect(...box(k)); }
+  for (let k = before * 24; k < v.length; k++) { ctx.fillStyle = v[k] ? ramp(Math.sqrt(v[k]! / top), BLUE) : FLOOR; ctx.fillRect(...box(k)); }
   ctx.strokeStyle = TEXT; ctx.lineWidth = 1.25;
   for (const k of new Set([...lit, ...(spot?.cells.length === 1 ? spot.cells : [])])) if (k >= before * 24) { const [x, y, a, b] = box(k); ctx.strokeRect(x - 0.6, y - 0.6, a + 1.2, b + 1.2); }
   ctx.fillStyle = MUTE; ctx.textAlign = "right";
@@ -177,7 +177,7 @@ function drawMap(ctx: Ctx, w: number, height: number): void {
 interface Town { v: View; axes: Axes; high: Float64Array; top: number; now: number; /** Its first hour, and how many there are. */ first: number; cols: number }
 let town: Town | null = null;
 /** The hour in column i on day j, as its place in the table, and how high it is. */
-const cellAt = (i: number, j: number): number => (skip() + j) * 24 + town!.first + i, high = (i: number, j: number): number => town!.high[cellAt(i, j)];
+const cellAt = (i: number, j: number): number => (skip() + j) * 24 + town!.first + i, high = (i: number, j: number): number => town!.high[cellAt(i, j)]!;
 /** Hours at both ends that were empty on all days are left out: they would only make the bars thinner. */
 function hoursIn(v: Float64Array): { first: number; cols: number } {
   let a = 24, b = -1;
@@ -211,11 +211,11 @@ function drawTown(ctx: Ctx, w: number, height: number): void {
 }
 function overTown(ctx: Ctx, w: number, height: number): void {
   if (!town) return;
-  const { v: box, axes, now, top, first, cols } = town, n = rows(), before = skip(), texts = new Texts(ctx, w, height), roof = (k: number): [number, number, number] => [(k % 24 - first + 0.5) / cols, town!.high[k], ((k / 24 | 0) - before + 0.5) / n], outline = (k: number) => outlineBar(ctx, box, cols, n, k % 24 - first, (k / 24 | 0) - before, town!.high[k]), inside = (k: number) => k >= before * 24 && k % 24 >= first && k % 24 < first + cols;
+  const { v: box, axes, now, top, first, cols } = town, n = rows(), before = skip(), texts = new Texts(ctx, w, height), roof = (k: number): [number, number, number] => [(k % 24 - first + 0.5) / cols, town!.high[k]!, ((k / 24 | 0) - before + 0.5) / n], outline = (k: number) => outlineBar(ctx, box, cols, n, k % 24 - first, (k / 24 | 0) - before, town!.high[k]!), inside = (k: number) => k >= before * 24 && k % 24 >= first && k % 24 < first + cols;
   ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
   for (const k of lit) if (spot?.cells[0] !== k && inside(k)) outline(k);
   let exact: Exact | null = null;
-  const own = spot?.cells.length === 1 ? spot.cells[0] : -1;
+  const own = spot?.cells.length === 1 ? spot.cells[0]! : -1;
   if (inside(own)) {
     const [x, y, z] = roof(own);
     ctx.lineWidth = 1.5;
@@ -228,7 +228,7 @@ function overTown(ctx: Ctx, w: number, height: number): void {
   /* the highest ones say how much it was, and the hour that is running; not those whose top is hidden by another one */
   const seen = (k: number): boolean => { const [x, y, z] = roof(k), p = pickBar(box, cols, n, high, box.x(x, z), box.y(x, y, z)); return !!p && cellAt(p.i, p.j) === k; };
   const order = Array.from(town.high, (q, k) => ({ q, k })).filter((e) => e.q > 0 && e.k !== now).sort((a, b) => b.q - a.q).slice(0, 8).filter((e) => seen(e.k)).slice(0, 5);
-  if (now >= 0 && town.high[now] > 0) { order.unshift({ q: town.high[now], k: now }); if (!lit.size) { ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 1; outline(now); } }
+  if (now >= 0 && town.high[now]! > 0) { order.unshift({ q: town.high[now]!, k: now }); if (!lit.size) { ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 1; outline(now); } }
   for (const { k } of order) { const [x, y, z] = roof(k); texts.above(amount(y * top), box.x(x, z), box.y(x, y, z), k === now ? "#fff" : k >= town.high.length - 24 ? "#d3e8ff" : DIM); }
 }
 
@@ -246,8 +246,8 @@ function sums(): void {
   if (!state.activity) return;
   const s = sumOf([...new Set(mode === "day" ? columns().flatMap((c) => c.cells) : state.activity.days.flatMap((_, i) => (i < skip() ? [] : dayCells(i))))]), one = mode === "map" && !cam.on, time = (v: number) => (v ? duration(v) : "0");
   const parts: [name: string, mark: string, text: string][] = what === "tokens" ? [...(one ? [["generated and read", "ramp", short(s.gen + s.read)]] : [["generated", GEN, short(s.gen)], ["read", READ, short(s.read)]]) as [string, string, string][], ["from cache", one ? "" : "hollow", short(s.cached)]] : [["model", one ? "ramp" : GEN, time(s.sec)], mode === "map" ? ["requests", "", whole(s.n)] : ["tools", TOOLS, time(s.tools)]], sign = parts.map(([name, mark]) => name + mark).join();
-  if (key.dataset.for !== sign) { key.dataset.for = sign; key.replaceChildren(...parts.map(([name, mark]) => h("span", { title: HINTS[name] }, mark && h("i", { class: mark.startsWith("#") ? null : mark, style: mark === "ramp" ? `background:linear-gradient(90deg,${BLUE.join()})` : `${mark === "hollow" ? "color" : "background"}:${mark === "hollow" ? CACHED : mark}` }), name + " ", h("b")))); }
-  parts.forEach(([, , text], i) => setText(key.children[i].lastElementChild!, text));
+  if (key.dataset["for"] !== sign) { key.dataset["for"] = sign; key.replaceChildren(...parts.map(([name, mark]) => h("span", { title: HINTS[name] }, mark && h("i", { class: mark.startsWith("#") ? null : mark, style: mark === "ramp" ? `background:linear-gradient(90deg,${BLUE.join()})` : `${mark === "hollow" ? "color" : "background"}:${mark === "hollow" ? CACHED : mark}` }), name + " ", h("b")))); }
+  parts.forEach(([, , text], i) => setText(key.children[i]!.lastElementChild!, text));
 }
 function names(): void { const n = shownOf(mode); setText(title, (what === "tokens" ? "Tokens" : "Time") + (mode === "month" ? " by day" : " by hour") + (n < ALL[mode] ? `, last ${n} ${mode === "day" ? "hours" : "days"}` : "")); }
 /** Nearer (below 1) or farther, always up to the present. */
@@ -272,7 +272,8 @@ function at(x: number, y: number): Spot | null {
   return i >= 0 && i < rows() ? spotAt(skip() + i, j >= 0 && j < 24 ? j : -1) : null;
 }
 /** Whether a click there goes anywhere: not into the future, and in the town only on a bar. */
-const leads = (s: Spot | null): s is Spot => !!s && s.from < Date.now() && (!cam.on || sumOf(s.cells).sec > 0);
+/** The hour that is left out in spring has no length, and that of two in autumn that is shown beside the other one has no cell. */
+const leads = (s: Spot | null): s is Spot => !!s && s.cells.length > 0 && s.to > s.from && s.from < Date.now() && (!cam.on || sumOf(s.cells).sec > 0);
 function point(s: Spot | null): void {
   if (s?.from === spot?.from && s?.to === spot?.to) return;
   spot = s;
@@ -283,14 +284,15 @@ function point(s: Spot | null): void {
 }
 function tell(): void {
   if (!spot || !pointer) { hideTip(); return; }
-  const s = sumOf(spot.cells), d = new Date(spot.from), tokens = what === "tokens", count = `${whole(s.n)} request${s.n === 1 ? "" : "s"}`, amounts = `generated ${short(s.gen)}, read ${short(s.read)}`;
+  /* a field is named after its place: the hour that is left out in spring begins when the next one does */
+  const s = sumOf(spot.cells), [cell = -1] = spot.cells, hour = cell < 0 ? new Date(spot.from).getHours() : cell % 24, tokens = what === "tokens", count = `${whole(s.n)} request${s.n === 1 ? "" : "s"}`, amounts = `generated ${short(s.gen)}, read ${short(s.read)}`;
   /* in three sides day, hour and height stand at the edges of the box: the note tells the rest, and stands above it instead of on it */
   if (cam.on) { showTip(pointer.x, pointer.top + 14, !s.sec ? tipLines("nothing", []) : tokens ? tipLines(amounts, [], `${count}, model ${duration(s.sec)}`) : tipLines(`${count}, tools ${duration(s.tools)}`, [], amounts), true); return; }
   /* what is drawn comes first and has its colour; one of the map stands for both together */
   const map = mode === "map", ink = (on: boolean, color: string) => (on && !map ? { color } : {}), told: TipLine[][] = [
     [...(map ? [{ name: "together", value: short(s.gen + s.read) }] : []), { ...ink(tokens, GEN), name: "generated", value: short(s.gen) }, { ...ink(tokens, READ), name: "read", value: short(s.read) }, { ...ink(tokens, CACHED), name: "from cache", value: short(s.cached) }],
     [{ ...ink(!tokens, GEN), name: "model", value: duration(s.sec) }, { ...ink(!tokens, TOOLS), name: "tools", value: duration(s.tools) }]];
-  showTip(pointer.x, pointer.y, tipLines(`${weekday(spot.from)} ${day(spot.from)}${spot.to - spot.from <= HOUR ? `, ${pad2(d.getHours())}:00–${pad2((d.getHours() + 1) % 24)}:00` : ""}`, s.n || s.sec ? [...(tokens ? told : told.reverse()).flat(), { name: "requests", value: whole(s.n) }] : [{ name: "nothing", value: "" }], s.sec ? "Click to look at it above" : ""));
+  showTip(pointer.x, pointer.y, tipLines(`${weekday(spot.from)} ${day(spot.from)}${spot.cells.length < 2 ? `, ${pad2(hour)}:00–${pad2((hour + 1) % 24)}:00` : ""}`, s.n || s.sec ? [...(tokens ? told : told.reverse()).flat(), { name: "requests", value: whole(s.n) }] : [{ name: "nothing", value: "" }], s.sec ? "Click to look at it above" : ""));
 }
 handle(host, cam, () => !effects.on, {
   point: (x, y, e) => { pointer = { x: e.clientX, y: e.clientY, on: [x, y], top: e.clientY - y * data.zoom }; point(at(x, y)); tell(); },
@@ -308,7 +310,7 @@ function follow(): void {
   if (now - drawnAt < 195) { wait = window.setTimeout(() => { wait = 0; follow(); }, 200 - (now - drawnAt)); return; }
   drawnAt = now;
   hourAt(0);
-  if (new Date().setMinutes(0, 0, 0) !== drawn.hour || Math.abs(lately() - drawn.v) * drawn.px * data.dpr >= 0.5) redraw();
+  if (stretchAround(Date.now(), HOUR)[0] !== drawn.hour || Math.abs(lately() - drawn.v) * drawn.px * data.dpr >= 0.5) redraw();
   sums();
   if (spot && pointer && spot.to > Date.now()) tell();
 }
@@ -321,7 +323,7 @@ export function buildActivity(): HTMLElement {
   on.table.on((name) => {
     if (name !== "activity") return;
     /* a new day: every place in the table is another one now */
-    const last = state.activity!.days[state.activity!.days.length - 1];
+    const last = state.activity!.days[state.activity!.days.length - 1]!;
     if (last !== today) { today = last; spot = null; lit = new Set(); litSign = ""; light(); }
     redraw();
     sums();

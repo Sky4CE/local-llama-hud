@@ -25,14 +25,26 @@ export const watch = {
   past: new Map<number, Seen & { slot: number }>(),
   metrics: null as Record<string, number> | null, metricsAt: 0,
   waiting: 0,
+  /** It was started without --slots. */
+  noSlots: false,
+  /** Since when it answers that it loads its model; 0 = it does not. */
+  loading: 0,
+  /** When it has said last that it is there, while it answered nothing else. */
+  aliveAt: 0,
+  /** When something was seen at work for the last time, and since when. */
+  workedAt: 0, workedFrom: 0,
   /** What every slot holds of the context, those that have nothing to do too. */
   holds: new Map<number, number>(),
   /** The settings of the last request in each slot, as the server tells them. */
   params: new Map<number, Record<string, unknown>>(),
   /** Whether the texts of idle slots were gone when another request had begun; null = not seen yet. */
   clears: null as boolean | null,
+  /** The slots hold more together than one of them could: each has a context of its own. */
+  apart: false,
   fails: 0, failSince: 0, refused: false, freshAt: 0,
 };
+/** It answers about its slots only between two batches of a prompt, and on a slow machine one takes a minute. But that it is there it says at once. */
+export const isAlive = (now: number): boolean => !watch.refused && now - watch.aliveAt < pollEvery() + 20_000;
 export const slotsFresh = (now: number): boolean => now - watch.slotsAt < Math.max(5000, pollEvery() * 2.5);
 /** Up to when the slots are known: now, or the last look at them if the server has not answered since. */
 export const knownUntil = (now: number): number => (slotsFresh(now) || !watch.slotsAt || watch.metricsAt - watch.slotsAt > 5000 ? now : watch.slotsAt);
@@ -42,6 +54,7 @@ export function noteAnswer(): void { watch.fails = 0; watch.failSince = 0; }
 /** `began` = when the unanswered call was sent, `silent` = nothing came until the timeout, else it was refused at once. */
 export function noteFailure(began: number, silent: boolean): void {
   watch.fails++;
+  watch.loading = 0;
   watch.refused = !silent;
   watch.failSince ||= Math.max(began, Date.now() - 6500);                    /* not the hours a laptop slept */
 }
@@ -86,14 +99,16 @@ export function takeSlots(data: unknown, now: number): void {
     }
     if (!s.is_processing) continue;
     const old = watch.slots.get(s.id), kept = old?.task === task ? old : null, sig = [task, gen, read, ctx].join();
-    working.set(s.id, { task, sig, gen, read, ctx, most: Math.max(ctx, kept?.most ?? 0), size: kept?.size || (gen > 0 && ctx > gen ? ctx - gen : null), held: !ctx && gen + read > 0, cached, nCtx: num(s.n_ctx, 0),
+    working.set(s.id, { task, sig, gen, read, ctx, most: Math.max(ctx, kept?.most ?? 0), size: kept?.size || (gen > 0 && ctx > gen ? ctx - gen : null), held: !ctx && gen + read + cached > 0, cached, nCtx: num(s.n_ctx, 0),
       since: kept?.since ?? now, read0: kept?.read0 ?? read, genAt: gen > 0 ? kept?.genAt ?? now : null, gen0: kept?.genAt ? kept.gen0 : gen, movedAt: old?.sig === sig ? old.movedAt : now });
   }
   /* a request has begun since the last look: what has become of the slots that were idle then and still are? Not where a whole request has come and gone meanwhile: that text is a new one */
   if ([...working].some(([slot, s]) => watch.slots.get(slot)?.task !== s.task)) for (const s of list) if (!working.has(s.id) && !watch.slots.has(s.id) && had.get(s.id) === num(s.id_task, -1) && (watch.holds.get(s.id) ?? 0) > 0) watch.clears = !num(s.n_prompt_tokens, 0);
   watch.holds = new Map(list.map((s) => [s.id, num(s.n_prompt_tokens, 0)]));
+  if (watch.nCtx && [...watch.holds.values()].reduce((a, b) => a + b, 0) > watch.nCtx * 1.02) watch.apart = true;
   for (const s of list) if (s.params) watch.params.set(s.id, s.params);
   measure(list, now);
+  if (working.size) { watch.workedFrom = Math.min(...[...working.values()].map((s) => s.since)); watch.workedAt = now; }
   watch.slots = working;
   watch.slotsAt = now;
 }

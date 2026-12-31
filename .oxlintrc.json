@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "vitest"],
+  "categories": { "correctness": "error" },
+  "options": { "typeAware": true },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-deprecated": "error",
+    "eslint/eqeqeq": "error",
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "eslint/no-eval": "error",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/no-new-array": "off",
+    "eslint/no-control-regex": "off",
+    "typescript/no-base-to-string": "off"
+  },
+  "overrides": [{
+    "files": ["test/**"],
+    "rules": {
+      "vitest/valid-expect": ["error", { "maxArgs": 2 }],
+      "vitest/expect-expect": ["error", { "assertFunctionNames": ["expect", "agree", "right"] }],
+      "vitest/no-conditional-expect": "off",
+      "vitest/no-standalone-expect": "off",
+      "vitest/require-mock-type-parameters": "off",
+      "typescript/unbound-method": "off"
+    }
+  }],
+  "ignorePatterns": ["dist", "coverage"]
+}

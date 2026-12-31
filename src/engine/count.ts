@@ -1,20 +1,20 @@
 /* Finished requests: made out of what the log tells, filled in with everything that follows from them, put into
  * their conversation, counted and stored. */
 import { DAY, median, MINUTE, sumOf, type Span } from "../shared/base.ts";
-import { whole } from "../shared/format.ts";
+import { dayKey, whole } from "../shared/format.ts";
 import { archive, writeRows } from "./archive.ts";
 import { bump, env } from "./env.ts";
-import { logEvent, type NewEvent } from "./events.ts";
+import { events, logEvent, type NewEvent } from "./events.ts";
 import { hardwareDuring } from "./hardware.ts";
 import { watch } from "./live.ts";
 import { log, noteCounted, readMark, saveMark, setStart } from "./logfile.ts";
-import { MAKES_ROOM, plainError, SERIOUS } from "./logfollow.ts";
-import { addRow, alone, CLIENT_GAP_MS, companyOf, genSeconds, isSide, promptOf, rowOfTask, rows, rowsIn, secondsOf, startOf } from "./rows.ts";
+import { FULL_ERROR, MAKES_ROOM, plainError, SERIOUS } from "./logfollow.ts";
+import { addRow, alone, CLIENT_GAP_MS, companyOf, genSeconds, isSide, otherStart, promptOf, rowOfTask, rows, rowsIn, secondsOf, sidesOf, startOf } from "./rows.ts";
 import { countSettings, settingsFor } from "./settings.ts";
 import { fillAnew, paceFor } from "./speed.ts";
-import { addHour, batch, dayOf, saveStats, stats, taskById } from "./stats.ts";
+import { addHour, batch, dayOf, flushStats, saveStats, stats, taskById } from "./stats.ts";
 import { findTalk, findTask, GROUPED, goesInCircles, heldBy, isShortTask, joinTask, newTask, noteEnds, parentOf, regroup, startTask, usedUp } from "./talks.ts";
-import type { Entry, LogRequest, LogRun, Lost, Row, Sums, Task } from "./types.ts";
+import type { Entry, LogRequest, LogRun, Lost, LostWhy, Row, Sums, Task } from "./types.ts";
 import { whySlow } from "./slow.ts";
 
 /* ── from the log to a row ── */
@@ -23,6 +23,7 @@ interface Figures { gen: number; read: number; cached: number; genSec: number; r
 function figuresOf(run: LogRun, r: LogRequest): Figures | null {
   let read = r.read ?? 0, readMs = r.readMs ?? 0, gen = r.gen ?? 0, genMs = r.genMs ?? 0, cached: number | null = null;
   const stopped = r.gen === undefined;
+  if (stopped && r.error && FULL_ERROR.test(r.error)) return null;                 /* refused: what is in the slot was there before */
   if (stopped) { const g = stoppedFigures(run, r); if (!g) return null; ({ read, readMs, gen, genMs, cached } = g); }
   const held: [number, number] = [0, 0], turn = r.done! - genMs;                 /* the moment the prompt was read */
   for (const h of r.holds) held[h.from < turn ? 0 : 1] += (h.to ?? r.done!) - h.from;
@@ -32,7 +33,7 @@ function figuresOf(run: LogRun, r: LogRequest): Figures | null {
 /** The client went away before the answer was complete: then the server writes no figures. They come from what
  * this page saw of the request, or from the last sign of progress. */
 function stoppedFigures(run: LogRun, r: LogRequest): { read: number; readMs: number; gen: number; genMs: number; cached: number } | null {
-  const all = r.done! - r.at, w = run === log.run ? watch.seen.get(r.slot) : undefined, seen = w && w.task === r.task && w.read + w.cached > 0 ? w : null, ctx = r.ctx!;
+  const all = r.done! - r.at, w = run === log.run ? [watch.seen.get(r.slot), watch.past.get(r.task)].find((q) => q?.task === r.task) : undefined, seen = w && w.read + w.cached > 0 ? w : null, ctx = r.ctx!;
   let gen = 0, prompt = ctx, cached = r.pick && r.pick.sim > 0 ? Math.min(prompt, Math.round(r.pick.keep * r.had)) : 0;
   if (seen) {
     cached = seen.cached;
@@ -45,7 +46,7 @@ function stoppedFigures(run: LogRun, r: LogRequest): { read: number; readMs: num
   }
   const read = Math.max(0, prompt - cached);
   if (!gen && !read) return null;
-  const tps = r.said?.tps ?? median(rows.slice(-30).map((x) => x.tps)) ?? 100, genMs = gen ? Math.min(all * 0.95, gen / tps * 1000) : 0;
+  const tps = r.said?.tps ?? median(rows.slice(-30).map((x) => x.tps)) ?? 100, told = r.said && r.said.tps > 0 ? r.done! - (r.said.at - r.said.gen / r.said.tps * 1000) : null, genMs = gen ? told === null ? Math.min(all * 0.95, gen / tps * 1000) : Math.min(all, told) : 0;
   return { read, readMs: all - genMs, gen, genMs, cached };
 }
 function rowFrom(run: LogRun, r: LogRequest, f: Figures): Row {
@@ -75,10 +76,10 @@ function lostAfter(x: Row, parent: { x: Row; whole: boolean } | null | undefined
 /** The log tells how much of a prompt the slot had already (sim) and how much of the slot's text that was (keep). */
 function lostIn(x: Row, q: Entry & { r: LogRequest }): Lost | null {
   const { run, r } = q, prompt = promptOf(x), limit = Math.max(1000, prompt * 0.02), v = talkOf(x, q), cached = x.cached || 0;
-  let tok = 0, why: Lost["why"] = "", at = 0;
+  let tok = 0, why: LostWhy = "", at = 0;
   if (q.parent) {
     const lost = lostAfter(x, q.parent, r);
-    if (lost) { tok = lost.tok; why = lost.why; }
+    if (lost) { tok = lost.tok; why = lost.why ?? ""; }
   } else if (q.packed) tok = 0;
   else if (r.pick && r.pick.sim > 0) {
     const common = Math.min(prompt, r.pick.sim * prompt), had = r.pick.keep > 0 ? common / r.pick.keep : r.had, behind = common - cached, before = rowOfTask(run.id, r.after);
@@ -115,6 +116,9 @@ function enrich(x: Row, q: (Entry & { r: LogRequest }) | null): void {
   if (x.share && x.hw?.wh) x.hw.wh = +(x.hw.wh * x.share).toFixed(4);
   x.run = settingsFor(x, q?.run ?? null);
   if (isSide(x, [...watch.slots.values()].map((s) => s.ctx))) x.side = true;
+  const small = sidesOf(x);
+  for (const p of small) p.side = true;
+  writeRows(small);
   x.lost = q ? lostIn(x, q) : null;
   x.slow = alone(x) && x.gen >= 50 ? whySlow({ ctx: x.ctx, run: x.run, tps: x.tps, t: x.t, from, hw: x.hw, draft: x.draft, gen: x.gen, many: company.most, ...(x.acc === undefined ? {} : { acc: x.acc }), ...(x.steps === undefined ? {} : { steps: x.steps }) }) : null;
   count(x, q);
@@ -129,7 +133,8 @@ function count(x: Row, q: (Entry & { r: LogRequest }) | null): void {
   }
   const d = dayOf(x.t);
   d.n += x.n; d.gen += x.gen; d.genSec += genSeconds(x); d.read += x.read; d.readSec += x.readSec; d.cached += x.cached || 0; d.lostSec += x.lost?.sec ?? 0;
-  const a = stats.all;
+  const a = stats.all, day = dayKey(x.t);
+  if (day < a.since) a.since = day;
   a.n += x.n; a.gen += x.gen; a.read += x.read; a.cached += x.cached || 0;
   toTask(x, q);
   countSettings(x);
@@ -139,11 +144,11 @@ function toTask(x: Row, q: (Entry & { r: LogRequest }) | null): void {
   const start = q ? Math.min(startOf(x), q.run.start! + q.r.at) : startOf(x);
   let v = q ? talkOf(x, q) : findTalk(x, null);
   if (x.n > 1 && (!v || x.t - v.last > 10 * MINUTE)) v = null;
-  if (!v) { v = newTask(x, start); startTask(v, x, q?.run.id ?? null, start); }
-  if (q?.packed) usedUp(v, start);
+  if (!v) { v = newTask(x, start); startTask(v, x, q?.run.id ?? null, start, q?.r.others?.map((at) => q.run.start! + at), q?.r.given); }
+  if (q?.packed) usedUp(v, start, writeRows);
   joinTask(v, x, start, writeRows);
   if (q) { Object.assign(v, { log: x.log, slot: x.slot, task: x.task }); noteEnds(x); }
-  const before = rows[rows.lastIndexOf(x) - 1], gap = before ? start - before.t : 0, client = gap > 0 && gap <= CLIENT_GAP_MS ? gap / 1000 : 0, d = dayOf(x.t);
+  const before = rows[rows.lastIndexOf(x) - 1], gap = before && !otherStart(before, x) ? start - before.t : 0, client = gap > 0 && gap <= CLIENT_GAP_MS ? gap / 1000 : 0, d = dayOf(x.t);
   addHour(x.t, [x.gen, x.read, x.cached || 0, secondsOf(x) * (x.share || 1), client]);
   d.agentSec = (d.agentSec || 0) + client;
   if (Date.now() - x.t > 5 * MINUTE) return;                                     /* counted later: nothing new happened */
@@ -156,11 +161,17 @@ function toTask(x: Row, q: (Entry & { r: LogRequest }) | null): void {
  * counted now. */
 let shown: (Entry & { r: LogRequest })[] = [], notes: NewEvent[] = [];
 const say = (e: NewEvent): void => { if (env.writer) logEvent(e); else notes = [...notes, e].slice(-50); };
+/** Somebody has cleared the events, in whatever tab. */
+export const forgetNotes = (): void => { notes = []; };
+/** Those that the other tab has not counted either. */
+function uncounted(list: typeof shown): typeof shown {
+  const mark = readMark(), order = (id: string) => log.runs.findIndex((r) => r.id === id), at = mark ? order(mark.id) : -1;
+  return list.filter((q) => order(q.run.id) > at || (order(q.run.id) === at && q.pos > mark!.pos));
+}
 function countShown(): void {
   if (!(shown.length || notes.length) || !env.writer) return;
-  for (const e of notes.splice(0)) logEvent(e);
-  const mark = readMark(), order = (id: string) => log.runs.findIndex((r) => r.id === id), at = mark ? order(mark.id) : -1;
-  const list = shown.filter((q) => order(q.run.id) > at || (order(q.run.id) === at && q.pos > mark!.pos));
+  for (const e of notes.splice(0)) if (!events.some((q) => q.kind === e.kind && Math.abs(q.t - e.t) < 3000)) logEvent(e);
+  const list = uncounted(shown);
   shown = [];
   if (!list.length) return;
   batch.on = true;
@@ -175,14 +186,15 @@ export function takeLogged(): Row[] {
     saveStats();
   }
   countShown();
-  const fresh: (Entry & { r: LogRequest })[] = [], marked: Row[] = [];
+  const fresh: Entry[] = [], marked: Row[] = [];
   let i = 0;
   for (; i < log.queue.length; i++) {
     const q = log.queue[i]!, { run, r } = q, byPlace = run.counted !== null && q.pos <= run.counted;
-    if (!byPlace && run.start === null && !timeByRows(run)) break;               /* the next line will tell when that was */
-    if (!r) { if (!byPlace) noteTrouble(q); continue; }
+    /* the next line will tell when that was; but to the log of an earlier start none is added any more */
+    if (!byPlace && run.start === null && !timeByRows(run)) { if (run === log.run) break; continue; }
+    if (!r) { if (!byPlace) fresh.push(q); continue; }
     /* by its place in the log, or counted without the log while that was away */
-    if (!byPlace && run.start! + q.at > run.after) { fresh.push(q as Entry & { r: LogRequest }); continue; }
+    if (!byPlace && !run.plain.some(([a, b]) => run.start! + q.at > a && run.start! + q.at <= b)) { fresh.push(q); continue; }
     const f = figuresOf(run, r), x = rowOfTask(run.id, r.task);
     if (f) addSums(run.sums, r, f);
     /* stored by a version that did not keep the pace of a request */
@@ -193,8 +205,10 @@ export function takeLogged(): Row[] {
   const made: Row[] = [];
   batch.on = true;
   try {
-    for (const q of fresh) {
-      const f = figuresOf(q.run, q.r);
+    for (const e of fresh) {
+      /* a request that was refused is held against the ones before it: they have to be there */
+      if (!e.r) { noteTrouble(e); continue; }
+      const q = e as Entry & { r: LogRequest }, f = figuresOf(q.run, q.r);
       if (!f) continue;
       addSums(q.run.sums, q.r, f);
       if (rowOfTask(q.run.id, q.r.task)) continue;                                /* stored by another tab or an earlier visit */
@@ -203,10 +217,13 @@ export function takeLogged(): Row[] {
       fillAnew(x);
       enrich(x, q);
       made.push(x);
-      if (!env.writer) shown = [...shown, q].slice(-500);
+      if (!env.writer) shown.push(q);
     }
   } finally { batch.on = false; }
   if (made.length) writeRows(made);
+  if (shown.length) shown = uncounted(shown).slice(-20_000);
+  /* the totals first: a mark that is ahead of them would mean that what is missing in there is lost */
+  flushStats();
   saveMark();
   return made;
 }
@@ -250,14 +267,15 @@ export function noteEnd(run: LogRun): void {
 const COUNTERS = { gen: "llamacpp:tokens_predicted_total", genSec: "llamacpp:tokens_predicted_seconds_total", read: "llamacpp:prompt_tokens_total", readSec: "llamacpp:prompt_seconds_total",
   cached: "llamacpp:prompt_tokens_cached_total", drafted: "llamacpp:spec_decode_num_draft_tokens_total", acc: "llamacpp:spec_decode_num_accepted_tokens_total" } as const;
 type Counters = Record<keyof typeof COUNTERS, number>;
-let base: Counters | null = null;
+/** Where they stood when counting began, or when something was counted last, and since when that is. */
+let base: Counters | null = null, since = 0;
 const open = new Set<number>(), gone = new Set<number>();
 export function countersOf(m: Record<string, number>): Counters { return Object.fromEntries(Object.entries(COUNTERS).map(([k, name]) => [k, m[name] ?? 0])) as Counters; }
 export function forgetCounters(): void { base = null; open.clear(); gone.clear(); }
 export function countPlain(m: Record<string, number>, now: number): Row | null {
   const c = countersOf(m), on = [...watch.slots.values()], running = new Set(on.map((s) => s.task)), over = [...open].filter((t) => !running.has(t)), before = new Set(open);
   for (const t of running) open.add(t);
-  if (!base || c.gen < base.gen || c.read < base.read) { base = c; return null; }
+  if (!base || c.gen < base.gen || c.read < base.read) { base = c; since = now; return null; }
   const d = (k: keyof Counters) => Math.max(0, c[k] - base![k]), gen = d("gen"), genSec = d("genSec");
   if (!(gen > 0 && genSec > 0)) {
     /* away for two looks and nothing was counted: the client had stopped it */
@@ -284,7 +302,7 @@ export function countPlain(m: Record<string, number>, now: number): Row | null {
   addRow(x);
   enrich(x, null);
   writeRows([x]);
-  noteCounted(now);
+  noteCounted(since, now);
   return x;
 }
 /** 95 of 100 answers are shorter than this; null while too few are known. */

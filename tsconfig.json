@@ -1,8 +1,5 @@
 {
-  "compilerOptions": {
-    "target": "ES2023", "module": "ESNext", "moduleResolution": "bundler", "lib": ["ES2024", "ESNext.Array", "ESNext.Collection", "DOM", "DOM.Iterable", "WebWorker"],
-    "strict": true, "noUnusedLocals": true, "noUnusedParameters": true, "noFallthroughCasesInSwitch": true,
-    "noEmit": true, "skipLibCheck": true, "types": [], "verbatimModuleSyntax": true, "allowImportingTsExtensions": true
-  },
-  "include": ["src"]
+  /* every folder has rules of its own: what runs in a worker does not know the page, and the other way round */
+  "files": [],
+  "references": [{ "path": "./src/shared" }, { "path": "./src/engine" }, { "path": "./src/ui" }, { "path": "./test" }, { "path": "./tools" }]
 }

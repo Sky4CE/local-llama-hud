@@ -63,6 +63,8 @@ export function fullName(who: Who): string {
   return v ? "Summary of " + whoIs(v.id, v.boss).name : who.name;
 }
 
+/** What it has found of its own: what was taken over from another one at work says nothing about it. */
+const ownCache = (g: Running): number => (g.cached <= (g.open?.given ?? 0) + 8 ? 0 : g.cached);
 /** Who the last requests were while they ran. In a tab that does not count this has to do until the other one has stored it. */
 const ranAs = new Map<number, RunningWho>();
 export function whoRan(x: Row): RunningWho | undefined {
@@ -89,16 +91,16 @@ export function whoRuns(work: Running[], now: number): Map<Running, RunningWho> 
     if (g.size && isSide({ n: 1, read: g.size - g.cached, cached: g.cached, gen: g.gen, t: now } as Row, work.filter((o) => o !== g).map((o) => o.ctx))) { out.set(g, { id: "new/" + g.task, boss: null, side: true }); continue; }
     const key = "new/" + g.task, v = g.size && g.open && g.run ? findTalk({ n: 1, read: Math.max(0, g.size - g.cached), cached: g.cached, gen: g.gen, t: g.to }, { run: g.run, r: g.open }, taken) : null;
     if (v) { out.set(g, { id: v.id, boss: v.boss ?? null }); taken.add(v.id); continue; }
-    const twins = g.size ? work.filter((o) => o !== g && o.size && !out.has(o) && o.cached <= 8 && Math.abs(o.from - g.from) < 3000 && Math.abs(o.size - g.size!) <= g.size! * 0.2) : [];
+    const twins = g.size ? work.filter((o) => o !== g && o.size && !out.has(o) && ownCache(o) <= 8 && Math.abs(o.from - g.from) < 3000 && Math.abs(o.size - g.size!) <= g.size! * 0.2) : [];
     if (crewmates.size > 2000) crewmates.clear();
     for (const o of twins) crewmates.add(run.id + "/" + o.task).add(run.id + "/" + g.task);
-    const own = g.size ? summedUp({ prompt: g.size, cached: g.cached, gen: Math.max(1, g.gen), task: g.task }, run.id, g.from, taken) : null;
+    const own = g.size ? summedUp({ prompt: g.size, cached: ownCache(g), gen: Math.max(1, g.gen), task: g.task }, run.id, g.from, taken) : null;
     if (own) { out.set(g, { id: key, key, sum: true, of: own.id, boss: rootOf(own).id }); continue; }
     /* it takes long to read: a conversation that goes on with its summary, or one that has to be read again */
     const long = !g.size && now - g.from > 1500, next = long ? packedFrom(null, run.id, g.from, true, new Set(stats.tasks.filter((p) => taken.has(p.id)))) : null;
     if (next) { out.set(g, { id: next.id, boss: next.boss ?? null }); taken.add(next.id); continue; }
     const root = g.size ? starterOf(g.size, run.id, g.from, null) : recentRoot(run.id, g.from);
-    out.set(g, { id: key, key, start: g.from, boss: root?.id ?? null, batch: root ? Math.round(activeSince(g.from)) : 0, fresh: long && stats.tasks.some((q) => q.log === run.id && g.from - q.last < CLIENT_GAP_MS) });
+    out.set(g, { id: key, key, start: g.from, boss: root?.id ?? null, batch: root ? Math.round(activeSince(g.from, work.map((o) => o.from))) : 0, fresh: long && stats.tasks.some((q) => q.log === run.id && g.from - q.last < CLIENT_GAP_MS) });
   }
   for (const [g, w] of out) { ranAs.delete(g.task); ranAs.set(g.task, w); if (ranAs.size > 60) ranAs.delete(ranAs.keys().next().value!); }
   return out;

@@ -102,7 +102,7 @@ export function stretch(ctx: Ctx, o: { from: number; to: number; parts: readonly
   ctx.fillStyle = "rgba(201,214,232,.08)";
   ctx.fillRect(p, top, q - p, bottom - top);
   ctx.fillStyle = "rgba(201,214,232,.1)";
-  for (let i = 0; i < o.parts.length; i += 2) { const c = Math.max(left, o.x(o.parts[i])), d = Math.min(right, o.x(o.parts[i + 1])); if (d > c) ctx.fillRect(c, top, Math.max(1, d - c), bottom - top); }
+  for (let i = 0; i < o.parts.length; i += 2) { const c = Math.max(left, o.x(o.parts[i]!)), d = Math.min(right, o.x(o.parts[i + 1]!)); if (d > c) ctx.fillRect(c, top, Math.max(1, d - c), bottom - top); }
   ctx.strokeStyle = "rgba(220,230,243,.75)";
   ctx.lineWidth = 1;
   ctx.setLineDash(DASH);
@@ -130,9 +130,9 @@ export function trace(ctx: Ctx, c: Trace, x: (t: number) => number, y: (v: numbe
   let on = false, any = false, left = 0, px = 0, py = 0;
   const close = () => { if (on && px < left + 1) ctx.lineTo(left + 1, py); on = false; };
   for (let i = 0; i < n; i++) {
-    const q = v[i];
+    const q = v[i]!;
     if (q !== q) { close(); continue; }
-    px = x(t[i]); py = y(q);
+    px = x(t[i]!); py = y(q);
     if (on) ctx.lineTo(px, py); else { ctx.moveTo(px, py); left = px; on = any = true; }
   }
   close();
@@ -144,16 +144,16 @@ export function area(ctx: Ctx, c: Trace, x: (t: number) => number, y: (v: number
   let from = -1;
   const close = (end: number) => {
     if (from < 0) return;
-    const right = Math.max(x(t[end - 1]), x(t[from]) + 1);
-    ctx.lineTo(right, y(v[end - 1]));
-    if (typeof base === "number") { ctx.lineTo(right, base); ctx.lineTo(x(t[from]), base); } else { ctx.lineTo(right, y(base.v[end - 1])); for (let k = end - 1; k >= from; k--) ctx.lineTo(x(t[k]), y(base.v[k])); }
+    const right = Math.max(x(t[end - 1]!), x(t[from]!) + 1);
+    ctx.lineTo(right, y(v[end - 1]!));
+    if (typeof base === "number") { ctx.lineTo(right, base); ctx.lineTo(x(t[from]!), base); } else { ctx.lineTo(right, y(base.v[end - 1]!)); for (let k = end - 1; k >= from; k--) ctx.lineTo(x(t[k]!), y(base.v[k]!)); }
     ctx.closePath();
     from = -1;
   };
   for (let i = 0; i < n; i++) {
-    const q = v[i];
+    const q = v[i]!;
     if (q !== q) { close(i); continue; }
-    if (from < 0) { ctx.moveTo(x(t[i]), y(q)); from = i; } else ctx.lineTo(x(t[i]), y(q));
+    if (from < 0) { ctx.moveTo(x(t[i]!), y(q)); from = i; } else ctx.lineTo(x(t[i]!), y(q));
   }
   close(n);
 }

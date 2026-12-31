@@ -1,6 +1,6 @@
 /* Round numbers for axes. */
 import { DAY, HOUR, MINUTE, SECOND } from "../shared/base.ts";
-import { clock, day, digits, short, weekday } from "../shared/format.ts";
+import { clock, day, digits, short, stretchAround, weekday } from "../shared/format.ts";
 
 /** The next round number above, so that the scale does not follow every small change. */
 export function roundUp(v: number): number {
@@ -21,17 +21,10 @@ const STEPS = [1, 2, 5, 10, 15, 30].map((s) => s * SECOND).concat([1, 2, 5, 10, 
 export interface TimeTick { t: number; text: string; strong: boolean }
 /** Round moments of the local time, not more than fit. */
 export function timeTicks(from: number, to: number, most: number): TimeTick[] {
-  const step = STEPS.find((s) => (to - from) / s <= most) ?? STEPS[STEPS.length - 1], out: TimeTick[] = [];
-  if (step >= DAY) {
-    const d = new Date(from);
-    d.setHours(0, 0, 0, 0);
-    for (let k = 0; k < 400 && d.getTime() < to; k++, d.setDate(d.getDate() + 1)) if (d.getTime() >= from && Math.round(d.getTime() / DAY) % (step / DAY) === 0) out.push({ t: d.getTime(), text: to - from <= 8 * DAY ? weekday(d.getTime()) + " " + d.getDate() : day(d.getTime()), strong: false });
-    return out;
-  }
-  const zone = new Date(to).getTimezoneOffset() * MINUTE;
-  for (let t = Math.ceil((from - zone) / step) * step + zone; t < to; t += step) {
-    const midnight = step >= MINUTE * 30 && clock(t, false) === "00:00";
-    out.push({ t, text: midnight ? day(t) : clock(t, step < MINUTE), strong: midnight });
+  const step = STEPS.find((s) => (to - from) / s <= most) ?? STEPS[STEPS.length - 1]!, out: TimeTick[] = [];
+  for (let t = stretchAround(from - 1, step)[1]; t < to; t = stretchAround(t, step)[1]) {
+    const midnight = step >= MINUTE * 30 && step < DAY && clock(t, false) === "00:00";
+    out.push({ t, text: step < DAY && !midnight ? clock(t, step < MINUTE) : step >= DAY && to - from <= 8 * DAY ? weekday(t) + " " + new Date(t).getDate() : day(t), strong: midnight });
   }
   return out;
 }

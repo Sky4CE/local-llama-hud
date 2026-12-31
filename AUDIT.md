@@ -75,3 +75,85 @@ Three agents at work for half an hour, summed up twenty times: 45 of 215 request
 - the room that the lanes of a long period needed was kept for 15 seconds after a change to a short one: an empty strip that jumped away by itself
 - both speeds shared one place, so reading was never to be seen while another slot was writing
 - what is worked out has to be shown: the averages for a row that is pointed at were sent to the page and never drawn
+
+## Mistakes of the new version that a night of looking for them found (all fixed)
+Six looks at it from six sides, a made-up server that does what the real one does, and tests for the whole page: more than 99% of the lines instead of 48%. The stories that have shown them are in `test/mistakes.test.ts`, `test/page-mistakes.test.ts` and in the files named here.
+
+Counted twice, lost, or put in the wrong place (`outside.test.ts`, `trouble.test.ts`, `tabs.test.ts`):
+- a start of the server that nobody has seen, for the page was paused or the computer slept: the new log was longer already than the old one had been, so it was read on in the middle. Now the last line that was read is asked for once more and compared
+- the first look at the log failed, and what had happened while the page was closed was gone for ever; after three such looks the log was given up. That a look has failed says nothing about the log
+- without `start.txt` nothing of the log was shown at first, and with an old one all of it stood on the wrong day. When the log was written last its own answer tells
+- an answer that is no answer (HTML with status 200) was taken for a restart, and all was counted again
+- a full disk or a localStorage that is refused: nothing was counted, or everything older than a day vanished. What cannot be stored is still there
+- two tabs counted for some seconds after the computer had slept, or none did (D28)
+- the clock was set back, and the page stood still for just as long: whatever waits for a moment waits for hours then
+- a request that was refused counted with all of its old text; one that was stopped had "139% of the usual speed", for it had no guesses. And a refused one took the last answer of its chat out of the context, so the chat went on as its own agent
+
+Figures (`figures.test.ts`):
+- over more than six hours sensors, energy and "at work" were off by up to ten times: a stored record counted if its middle lay in the stretch, and then as a whole. It counts with the part that lies in there
+- each of three was said to be as fast as all of them together, as long as none of them had ended
+- the speed of a chat that was pointed at was that of others in its pauses
+- `Math.max(...list)` ends with 63,537 values in a worker of Chrome: with 60 days of many agents the whole page stood still, the figures of now too. `maxOf` has no end, and whatever fails in a picture, what happens now is told
+- slots with contexts of their own were measured by the context of one: 281% in red
+- the pictures of tasks were made from the last day, which is read first, and kept: all older ones were empty
+
+Who is who (`who.test.ts`, `stories.test.ts`): out of a hundred requests on days that nobody had tried before, 4 to 15 were given to the wrong one; now it is 0 to 4
+- an agent that finds the text of another one in its slot has to read its own again, though that lies in RAM: the server only looks there if the slot would lose half of its text. So the size tells more than what is in the cache
+- summaries of two agents within three seconds, and one of a chat that has begun with a long document. A summary with a short answer looks like the first request of an agent: only what comes after it tells, so it is looked at once more when the chat goes on
+- a client that begins every prompt with the time of day: nothing of it is ever in the cache, and each of its requests was a chat of its own. There only the sizes tell
+- a rule that looks right has to be counted. "Its text is still in RAM, so it would have been found" was wrong as soon as RAM was full, and made more mistakes than it prevented. What counts them is a few hundred made-up days with everybody's name known, with a large and with a small cache; and what they do not show the one real evening does: another such rule was right on all of the days and wrong there
+
+What is said about trouble (`trouble.test.ts`):
+- "Idle" with a green lamp while the model was loaded, "the computer is off" while a slow one read a prompt, "asleep" right after an answer, "busy with something else" where it was the server itself, "Context full" for an hour after somebody else's request had been refused
+
+Hands and eyes (`hands.test.ts`, `page-*.test.ts`):
+- the keyboard: rows that are made anew lost it, a finished answer took it, large charts did not give it back, a card opened in the corner of the window. R, F and the brackets did nothing on a Russian keyboard: letters go by their place now
+- details that were open slid down with every new request, marked text was gone after a second, a full log ran away under somebody who read in it
+- on a Mac ctrl and a click left a selection that stuck to the pointer; two fingers always zoomed in; two clicks within one picture opened two large charts
+- the small window told of the time that the page showed, not of now
+- after midnight yesterday still looked like today, "repeating?" stayed for hours: the sign by which a row is known has to have everything in it that is to be seen, also the day
+
+Safety (`address.test.ts`, `build.test.ts`):
+- `--api_key`, or a key that begins with a dash, was shown among the settings and stored. A redirect took the key along to another host. A `+` in the key was read as a blank
+- a model that writes ">" two thousand times brought down the tab: boxes in boxes have an end now, after thirty
+- everything from npm ran with a token that may write to the repository. The job that publishes gets the finished page now and runs nothing else
+- nothing kept markup that had got into the page by mistake from running (D25)
+
+## Mistakes that these repairs brought with them, or left (all fixed)
+Six more looks at the whole change, each with the old engine beside the new one, and two that tried to refute what was found. Two repairs that are both right can be wrong together: "the clock was set back" and "a paused page stays where it was" threw away hours of readings.
+
+Several tabs, pauses and the log (`engine.test.ts`, `outside.test.ts`, `tabs.test.ts`):
+- a tab that went on after a pause counted once more what another one had counted meanwhile, and wrote its own empty minutes over the sensors that the other one had stored
+- the browser needs some ms to give the lock. The tab asked once, got none and asked again two seconds later: without a log all that had ended in the pause was lost, and nobody was told of it
+- the mark in the log was written down before the totals: a tab that was closed in between lost a request for good
+- a log that the server still names but does not give any more: nothing was counted at all, for "a look that has failed says nothing about the log". After a minute it goes on without it
+- two visits without the log were noted as one long stretch, and what was done between them was taken for counted
+- one lost question for `server-old.log` was taken for "there is none", and what was unread in it was lost
+- a slow look at the log put requests up to twelve seconds too late: the counters had gone on meanwhile
+- who changed how often is asked lost the energy of the hours before: the old readings lay too far apart for the new interval
+
+A model that sleeps (`outside.test.ts`):
+- one call that got lost woke it, so did a page without a log that was opened meanwhile, and with `--no-slots` it was loaded again after every rest
+- the line of the log that tells of its sleep was not followed: the chat that went on was a new one, and the strip stayed full
+- after a new start the slots of the old one were shown until the next request, and without a log the new requests had no slot and no context
+- somebody who came and went between two looks left a wrong amount in the context
+
+Figures (`mistakes.test.ts`):
+- a page that was opened in the middle of a long prompt said 0 tok/s for the time before that
+- the time in which the server was started again was "tools" in the timeline and in the details, but not in the tile. One rule, one place: `startsIn` in `rows.ts`
+- after a pause over midnight there was no today among the hours until the next full one
+- the steps of an answer that was stopped were given to the next one
+- who pointed at a chat with more than sixty requests got the sensors of its breaks too
+- after a start with a smaller context 300k of the time before stood at 114%, and the tile told the size of the old one
+
+Who is who (`demo.test.ts`, `clients.test.ts`):
+- a new chat was given to somebody whose last text was a little shorter, though the log said that it could not be his (D34)
+- separate short chats of one person were glued together, and agents that answer once were taken for summaries
+- a test that counts kinds of mistakes is green with 20 of 100 requests in the wrong hands: "main: given to guest, 51 times" is one of them
+
+The page (`page-mistakes.test.ts`, `page-charts.test.ts`, `npm run look`):
+- after a click with the mouse the button that was made anew had the keyboard: the space bar pressed it again instead of pausing. Only a real browser shows it, so `npm run look` clicks and presses
+- over a day "now" in a large chart and the context beside the stage were up to half a minute old
+- the hour that is left out in spring could be chosen and was one second long, the second one in autumn was cut off
+- a request that is pointed at lit up no stem over a week or more: a Float32 is off by a tenth of a second there
+- `npm run look` said "nothing in the console" while the browser complained: that comes on a way of its own

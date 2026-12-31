@@ -26,8 +26,10 @@ export function growing(card: HTMLElement, name: string, o: Growing): HTMLElemen
   /* what is moved to another place in the page never hears that the pointer has left it: its note and all that it has lit up would stay */
   const forget = () => chart.dispatchEvent(new PointerEvent("pointerleave"));
   /* with effects both wait for the browser: a second click or key may have been faster */
+  let keys = false;
   const open = () => void morph(card, () => {
     if (box) return box;
+    keys = button.matches(":focus-visible");
     forget();
     up = o;
     place = h("div", { class: card.className, style: `height:${card.offsetHeight}px` });
@@ -61,6 +63,7 @@ export function growing(card: HTMLElement, name: string, o: Growing): HTMLElemen
       box = place = null;
       leave();
       mark();
+      if (keys) button.focus({ preventScroll: true });
       return card;
     });
   };

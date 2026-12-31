@@ -3,6 +3,7 @@ import { DAY, median, MINUTE, sumOf } from "../shared/base.ts";
 import { digits, fmtRate, whole } from "../shared/format.ts";
 import { hasMonitor } from "./env.ts";
 import { valuesIn } from "./hardware.ts";
+import { watch } from "./live.ts";
 import { alone, rowsDuring, rowsIn, startOf, stepRate, stepsOf } from "./rows.ts";
 import { currentRunId } from "./stats.ts";
 import type { Row, Sensors, Slow } from "./types.ts";
@@ -34,7 +35,7 @@ export function paceOf(list: Row[]): number | null {
 /* ── one that was slow ── */
 /** GPU load at times when the model had nothing to do: somebody else's. */
 export function otherLoad(until: number): number | null {
-  const near = rowsDuring(until - 70_000, until), quiet = (t: number) => !near.some((x) => t > startOf(x) - 1500 && t < x.t + 5000), v: number[] = [];
+  const near = rowsDuring(until - 70_000, until), quiet = (t: number) => !(t > watch.workedFrom - 1500 && t < watch.workedAt + 5000) && !near.some((x) => t > startOf(x) - 1500 && t < x.t + 5000), v: number[] = [];
   /* sensors lag behind, so the seconds after a request do not count */
   for (let t = until - 60_000; t < until; t += 1000) if (quiet(t)) v.push(...valuesIn("hw_gpu_load", t, t + 999));
   return v.length < 3 ? null : sumOf(v, (x) => x) / v.length;

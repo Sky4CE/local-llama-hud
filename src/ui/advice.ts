@@ -17,7 +17,7 @@ export function tipDot(tile: string): HTMLElement {
   return dot;
 }
 function lead(id: string): void {
-  const box = [...list.children].find((n) => (n as HTMLElement).dataset.key === id) as HTMLDetailsElement | undefined;
+  const box = [...list.children].find((n) => (n as HTMLElement).dataset["key"] === id) as HTMLDetailsElement | undefined;
   if (!box) return;
   box.open = true;
   box.scrollIntoView({ block: "center", behavior: "smooth" });

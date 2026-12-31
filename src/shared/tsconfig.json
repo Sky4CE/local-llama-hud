@@ -1,0 +1,6 @@
+{
+  /* for both sides: neither the page nor the worker */
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024"], "tsBuildInfoFile": "../../node_modules/.cache/tsc/shared.tsbuildinfo" },
+  "include": ["."]
+}

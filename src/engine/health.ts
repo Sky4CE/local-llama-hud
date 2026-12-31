@@ -8,9 +8,9 @@ import { crowd } from "./crowd.ts";
 import { env } from "./env.ts";
 import { trackEvent } from "./events.ts";
 import { recentAverage } from "./hardware.ts";
-import { phaseNow, slotsFresh, speedNow, watch } from "./live.ts";
+import { isAlive, phaseNow, slotsFresh, speedNow, watch } from "./live.ts";
 import { stats, taskById } from "./stats.ts";
-import { isShortTask, lastTask, mainTask, roomOf } from "./talks.ts";
+import { isShortTask, lastTask, mainTask, roomOf, type Room } from "./talks.ts";
 import { otherLoad } from "./slow.ts";
 import type { Level, Task } from "./types.ts";
 import { whoRuns } from "./who.ts";
@@ -37,14 +37,18 @@ export function healthNow(now: number): Health {
   const gpuText = gpu === null ? "" : ", GPU " + (gpu < 10 ? "idle" : Math.round(gpu) + "%"), running = [...watch.slots.values()];
   if (watch.fails >= 2 && now - watch.failSince >= (watch.refused ? REFUSED : NO_ANSWER)) {
     const quiet = "no answer for " + age(now - watch.failSince), since = clock(watch.failSince), sub = "no answer since " + since;
-    if (!watch.refused && gpu !== null) {
-      if (gpu >= 10 || loading) return { kind: "silent", level: "warn", label: loading && gpu < 10 ? "Loading model" : "Busy", sub: quiet + gpuText };
+    if (!watch.refused && gpu !== null && (gpu >= 10 || loading)) return { kind: "silent", level: "warn", label: loading && gpu < 10 ? "Loading model" : "Busy", sub: quiet + gpuText };
+    /* so long a batch of a prompt may take: longer than that it is no answer either that it is there */
+    const reads = running.some((s) => !s.gen);
+    if (isAlive(now) && now - watch.failSince < 3 * MINUTE && (gpu === null || reads)) return { kind: "silent", level: "", label: "Busy", sub: (reads ? "reads a long prompt, " : "") + quiet };
+    if (!watch.refused && (gpu !== null || isAlive(now))) {
       if (running.length) return { kind: "stuck", at: watch.failSince, level: "bad", label: "Looks stuck", sub: quiet + gpuText, more: stuck(quiet) };
-      return { kind: "off", level: "bad", label: "Not answering", sub, more: `llama-server has accepted connections but not answered since ${since}, and the GPU is idle: it probably hangs. Restart it if this does not pass.` };
+      return { kind: "off", level: "bad", label: "Not answering", sub, more: `llama-server has accepted connections but not answered since ${since}, ${gpu === null ? "though it is there" : "and the GPU is idle"}: it probably hangs. Restart it if this does not pass.` };
     }
     return gpu !== null ? { kind: "off", level: "bad", label: "Server is off", sub, more: `llama-server has not answered since ${since}, but the computer is on: the server was closed, crashed or is restarting.` }
       : { kind: "off", level: "bad", label: "No connection", sub, more: `No answer since ${since}: the computer is off, asleep or not reachable over the network.` };
   }
+  if (watch.loading) return { kind: "loading", level: "warn", label: "Loading model", sub: "for " + age(now - watch.loading) };
   const busy = running.length > 0 || (watch.metrics?.["llamacpp:requests_processing"] ?? 0) > 0;
   if (!running.length) return taskState(now, busy) ?? FINE;
   if (now - watch.slotsAt > 15_000) return FINE;
@@ -59,28 +63,31 @@ export function healthNow(now: number): Health {
 }
 const stuck = (what: string): string => `The model looks stuck: ${what}. Cancel the request in the client; if that does not help, restart llama-server.`;
 
+const filling = (room: Room): Health => ({ kind: "filling", level: "", soft: "ctx " + share(room.share * 100), more: `The context of the current task is ${share(room.share * 100)} full${room.left === null ? "" : ", " + requestsLeft(room.left)}. Compact the conversation or start a new session before it stops.` });
 /** Why nothing is happening, or what is about to go wrong. Null = nothing to say. */
 function taskState(now: number, running: boolean): Health | null {
-  const refused = stats.tasks.filter((v) => v.refused && now - v.refused.t < HOUR).sort((a, b) => b.refused!.t - a.refused!.t)[0], stopped = refused && roomOf(refused), full = !!stopped && stopped.share >= 0.6;
-  const fullText = full ? `The server refused a request at ${clock(refused!.refused!.t)}: the conversation no longer fits into the context (it had ${whole(stopped!.used)} of ${whole(refused!.nCtx)} tokens before). The client has probably stopped. Compact the conversation or start a new session.` : "";
+  /* a chat that was begun after a refusal is what the user has made of it */
+  const v = mainTask(), refused = stats.tasks.filter((q) => q.refused && now - q.refused.t < HOUR && (!v || v === q || v.start < q.refused.t) && !((taskById(q.boss)?.last ?? 0) > q.refused.t)).sort((a, b) => b.refused!.t - a.refused!.t)[0], stopped = refused && roomOf(refused), full = !!stopped && stopped.share >= 0.6;
+  const fullText = full ? `The server refused a request at ${clock(refused.refused!.t)}: the conversation no longer fits into the context (it had ${whole(stopped.used)} of ${whole(refused.nCtx)} tokens before). The client has probably stopped. Compact the conversation or start a new session.` : "";
   if (running) {
     if (now - crowd.at < 10_000) return { kind: "crowd", level: "", soft: "context full" };
     /* another client goes on working, but one has stopped */
     if (full) return { kind: "other", level: "", soft: "context full", more: fullText };
     const c = currentTask(now), room = roomOf(c.task, c.ctx);
-    if (!room || room.share < 0.9) return null;
-    return { kind: "filling", level: "", soft: "ctx " + share(room.share * 100), more: `The context of the current task is ${share(room.share * 100)} full${room.left === null ? "" : ", " + requestsLeft(room.left)}. Compact the conversation or start a new session before it stops.` };
+    return room && room.share >= 0.9 ? filling(room) : null;
   }
-  const v = mainTask();
   if (refused) {
     const ago = age(now - refused.refused!.t);
-    if (full) return { kind: "full", level: "bad", label: "Context full", sub: `request refused ${ago} ago`, more: fullText };
+    /* the pause of another client is no reason for an alarm either */
+    if (full) return stats.tasks.some((q) => !isShortTask(q) && q.last > refused.refused!.t) ? { kind: "other", level: "", soft: "context full", more: fullText } : { kind: "full", level: "bad", label: "Context full", sub: `request refused ${ago} ago`, more: fullText };
     if (v && refused.refused!.t > v.last) return { kind: "refused", level: "warn", label: "Request refused", sub: ago + " ago", more: `A request at ${clock(refused.refused!.t)} ended without an answer: it was refused by the server or cancelled before it started.` };
   }
   const room = roomOf(v), quiet = v ? now - lastTask()!.last : 0;
   if (!v || !room || quiet > HOUR) return null;
   if (room.used >= v.nCtx! - 8) return { kind: "full", level: "bad", label: "Context full", sub: `answer cut off ${age(quiet)} ago`, more: `The answer at ${clock(v.last)} was cut off: it reached the end of the context (${whole(v.nCtx)} tokens). Compact the conversation or start a new session.` };
-  if (room.share >= 0.9 && quiet > MINUTE) {
+  /* between two requests it stays as it is: a banner that comes and goes moves the whole page */
+  if (room.share >= 0.9 && quiet <= MINUTE) return filling(room);
+  if (room.share >= 0.9) {
     const p = share(room.share * 100);
     return { kind: "nearly", level: "warn", label: `Idle, context ${p} full`, sub: "no requests for " + age(quiet), more: `No requests for ${age(quiet)}, and the last conversation filled ${p} of the context. If the client is not done, its next request may not fit: compact the conversation or start a new session.` };
   }
@@ -100,7 +107,7 @@ export function currentTask(now: number): { task: Task | null; ctx: number; nCtx
  * prompt is; the log tells the share now and then. Else: a conversation that is read again was at least as
  * long before. */
 export function readingLeft(now: number): { share: number; left: number } | null {
-  const work = runningWork(now).filter((g) => !g.gen && g.read > 0), g = work.sort((a, b) => b.read - a.read)[0];
+  const work = runningWork(now).filter((g) => !g.gen && !g.held && g.read > 0), g = work.sort((a, b) => b.read - a.read)[0];
   if (!g || work.length > 1 || !slotsFresh(now)) return null;
   const done = g.cached + g.read, rate = speedNow[1]?.v ?? g.read / Math.max(1, (now - g.from) / 1000);
   let total = g.size ?? 0;
@@ -125,6 +132,8 @@ export const leftText = (l: { share: number; left: number }): string => `~${Math
 
 /** A line about what the server does. */
 export function activityText(now: number): string {
+  /* without an answer, such as without the key, nobody knows whose the load is */
+  if ((!watch.metricsAt && !watch.slotsAt) || watch.failSince) return "";
   const run = [...watch.slots.values()], phase = phaseNow();
   if (run.length && slotsFresh(now) && phase !== "idle") {
     if (run.length > 1) return `${run.length} of ${watch.count || run.length} slots`;
