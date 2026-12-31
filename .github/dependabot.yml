@@ -8,6 +8,10 @@ updates:
     groups:
       tools:
         patterns: ["*"]
+    ignore:
+      # the types have to be those of the oldest Node that will do (engines in package.json), else they let a function pass that is missing there
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

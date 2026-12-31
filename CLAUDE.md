@@ -48,7 +48,7 @@ It is public: `github.com/Sky4CE/local-llama-hud`. Nothing personal goes in: add
 
 - How much of a real graphics card the page takes: so far measured only without one.
 - A real Windows: the scrollbars that take no room were tested by simulation.
-- The workflows on GitHub in their present form, and `npm run look` on its machines.
+- The workflow that publishes a release, in its present form: it runs with the next tag.
 - A real server that sleeps, and one that writes its cache to a disk (`--cache-disk`).
 - The rules that tell the main chat, agents and summaries apart (`src/engine/talks.ts`) are tested with the bare numbers of one real day (`test/data/requests.txt` and `evening.txt`, `test/talks.test.ts`) and with made-up stories (`test/stories.test.ts`). Other clients than Hermes are only made up (`test/clients.ts`): a fifth of their requests is given to the wrong one, most where a client sums up in its own way or sends a list of single questions.
 - A real server that shares the beginning of a prompt between two slots that are at work: new in llama.cpp, on by itself with `--kv-unified` if the memory of the model can do it. The log tells it ("copying the first 8200 tokens of the prompt from slot 1"), the made-up one does it with `shares`, and the rules know that such tokens say nothing about whose a request is. But what is shared counts once for every slot in the context, so that looks fuller than it is.
