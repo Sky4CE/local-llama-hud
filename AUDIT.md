@@ -161,6 +161,7 @@ The page (`page-mistakes.test.ts`, `page-charts.test.ts`, `npm run look`):
 - a request that is pointed at lit up no stem over a week or more: a Float32 is off by a tenth of a second there
 - `npm run look` said "nothing in the console" while the browser complained: that comes on a way of its own
 - on a slow computer it was red for nothing: while a card still turns into its place nothing hears the mouse, and its clicks were lost
+- its pages are opened at the same time and remember in one place what was chosen: one wrote "3D" just after another had written "flat", and the click of that one did the opposite. Green here, red on GitHub. It looks at the button now
 - the moving tokens jumped back whenever another period was chosen, and in 3D they stood still as long as somebody turned the bodies. The first repair kept them away altogether where the server is asked every 2 or 5 seconds (`page-solid.test.ts`)
 
 ## The large chart in 3D: what was wrong before it was built in
