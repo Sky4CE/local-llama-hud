@@ -5,7 +5,7 @@ A live dashboard for [llama-server](https://github.com/ggml-org/llama.cpp/tree/m
 [![CI](https://github.com/Sky4CE/local-llama-hud/actions/workflows/ci.yml/badge.svg)](https://github.com/Sky4CE/local-llama-hud/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The dashboard while a chat and its three agents are at work](docs/dashboard.png)
+![The whole dashboard while a chat and its three agents are at work](docs/dashboard.webp)
 
 ## What it shows
 
@@ -18,9 +18,17 @@ A live dashboard for [llama-server](https://github.com/ggml-org/llama.cpp/tree/m
 - **The hardware** (optional): GPU, CPU, memory, disk and energy, through LibreHardwareMonitor
 - **History**: every request, totals by hour and by day, and which settings were faster. It stays in your browser
 
-![The last minute in the large chart: a chat and its three agents, each on a strip of the ground, and below them the context that they fill](docs/stage-3d.png)
+## A closer look
 
-![Speed by context, as large as the window](docs/speed-by-context.png)
+![The large chart as large as the window: a chat, and then its three agents side by side, each on a strip of the ground](docs/large-chart.webp)
+
+The large chart alone in the window (`F`). Everybody stands on a strip of his own: the higher he is, the faster he writes, and the deeper, the longer his text. The blue line behind them is all of them together, the pink band is what was read, and at the bottom lies the context that they fill.
+
+| ![Speed by context: a line for every conversation, over context and time](docs/speed-by-context.webp) | ![Tokens by hour: a bar for every hour of the last weeks](docs/tokens-by-hour.webp) |
+|:---:|:---:|
+| **Speed by context**: how much slower it gets as the text grows, and with company | **Tokens by hour**: what was written and read in every hour of the last 30 days |
+| ![Half an hour in the large chart: a chat that starts its agents again and again](docs/hour.webp) | ![The same half hour in the flat chart](docs/flat.webp) |
+| **A longer time**: who worked when, how fast and with how much text, up to 60 days | **The same, flat**: one click away, and the page remembers what you like better |
 
 ## Quick start
 
